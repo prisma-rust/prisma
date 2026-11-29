@@ -225,3 +225,142 @@ fn hovering_a_plain_row_closes_the_branch() {
         "hovering a plain row must collapse the branch"
     );
 }
+
+fn cone_menus() -> Vec<Menu> {
+    vec![Menu::new("file", "File").items(vec![
+        MenuEntry::submenu(
+            "New",
+            vec![
+                MenuEntry::item("Scene", "file.new.scene"),
+                MenuEntry::item("Prefab", "file.new.prefab"),
+                MenuEntry::item("Material", "file.new.material"),
+                MenuEntry::item("Shader", "file.new.shader"),
+            ],
+        ),
+        MenuEntry::item("Open", "file.open"),
+        MenuEntry::submenu("Recent", vec![MenuEntry::item("Last", "file.recent.last")]),
+    ])]
+}
+
+fn build_cone(tree: &mut UiTree, state: &MenuState, viewport: Vec2) {
+    let theme = Theme::dark();
+    tree.begin_frame();
+    {
+        let mut ctx = UiContext::new(tree);
+        let root = ctx.mount(
+            crate::elements::col()
+                .size(Length::Px(viewport.x), Length::Px(viewport.y))
+                .bg(theme.bg),
+        );
+        ctx.with_parent(root, |ctx| {
+            MenuBar::new(theme, viewport)
+                .menus(cone_menus())
+                .mount(ctx, state);
+        });
+    }
+    tree.compute_layout(viewport);
+}
+
+fn step_cone(tree: &mut UiTree, state: &mut MenuState, viewport: Vec2, pointer_pos: Vec2, dt: f32) {
+    tree.process_input(&UiInput {
+        pointer_pos,
+        ..Default::default()
+    });
+    let menus = cone_menus();
+    state.sync_hover_timed(tree, dt, |id| {
+        menus
+            .iter()
+            .find(|menu| menu.id == id)
+            .map(|menu| menu.entries.clone())
+    });
+    build_cone(tree, state, viewport);
+}
+
+#[test]
+fn prediction_cone_keeps_submenu_open_while_moving_diagonally_toward_it() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let mut state = MenuState::default();
+    state.open_menu("file");
+    let mut tree = UiTree::new();
+    build_cone(&mut tree, &state, viewport);
+
+    let new_row = rect(&tree, submenu_row_key("file", "New"));
+    let start = Vec2::new(new_row.x + new_row.w * 0.4, new_row.y + new_row.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, start, 0.016);
+    assert_eq!(state.submenu_branch(), ["New".to_string()]);
+
+    let sub_panel = rect(&tree, panel("file/New"));
+    let open_row = rect(&tree, MenuNodeKey::item_key("file", "file.open"));
+    let mid = Vec2::new((start.x + sub_panel.x) * 0.5, open_row.y + open_row.h * 0.5);
+    assert!(
+        open_row.contains(mid),
+        "midpoint {mid:?} must land on the sibling item {open_row:?}"
+    );
+    step_cone(&mut tree, &mut state, viewport, mid, 0.016);
+    assert_eq!(
+        state.submenu_branch(),
+        ["New".to_string()],
+        "moving diagonally inside the cone across a sibling item must keep New open"
+    );
+
+    let sub_item = rect(&tree, MenuNodeKey::item_key("file/New", "file.new.shader"));
+    let dest = Vec2::new(sub_item.x + sub_item.w * 0.5, sub_item.y + sub_item.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, dest, 0.016);
+    assert_eq!(state.submenu_branch(), ["New".to_string()]);
+}
+
+#[test]
+fn prediction_cone_switches_immediately_when_moving_out_of_triangle() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let mut state = MenuState::default();
+    state.open_menu("file");
+    let mut tree = UiTree::new();
+    build_cone(&mut tree, &state, viewport);
+
+    let new_row = rect(&tree, submenu_row_key("file", "New"));
+    let start = Vec2::new(new_row.x + new_row.w * 0.5, new_row.y + new_row.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, start, 0.016);
+    assert_eq!(state.submenu_branch(), ["New".to_string()]);
+
+    let recent_row = rect(&tree, submenu_row_key("file", "Recent"));
+    let straight_down = Vec2::new(start.x, recent_row.y + recent_row.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, straight_down, 0.016);
+    assert_eq!(
+        state.submenu_branch(),
+        ["Recent".to_string()],
+        "moving straight down leaves the cone and must switch immediately"
+    );
+}
+
+#[test]
+fn prediction_cone_switches_after_300ms_dwell_when_stopped_inside_triangle() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let mut state = MenuState::default();
+    state.open_menu("file");
+    let mut tree = UiTree::new();
+    build_cone(&mut tree, &state, viewport);
+
+    let new_row = rect(&tree, submenu_row_key("file", "New"));
+    let start = Vec2::new(new_row.x + new_row.w * 0.4, new_row.y + new_row.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, start, 0.016);
+    assert_eq!(state.submenu_branch(), ["New".to_string()]);
+
+    let sub_panel = rect(&tree, panel("file/New"));
+    let open_row = rect(&tree, MenuNodeKey::item_key("file", "file.open"));
+    let inside = Vec2::new((start.x + sub_panel.x) * 0.5, open_row.y + open_row.h * 0.5);
+    step_cone(&mut tree, &mut state, viewport, inside, 0.016);
+    assert_eq!(state.submenu_branch(), ["New".to_string()]);
+
+    step_cone(&mut tree, &mut state, viewport, inside, 0.25);
+    assert_eq!(
+        state.submenu_branch(),
+        ["New".to_string()],
+        "stopping inside the cone for 250ms must not switch yet"
+    );
+
+    step_cone(&mut tree, &mut state, viewport, inside, 0.05);
+    assert!(
+        state.submenu_branch().is_empty(),
+        "stopping inside the cone for 300ms must switch to the hovered sibling item"
+    );
+}

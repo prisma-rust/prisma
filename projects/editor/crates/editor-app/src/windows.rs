@@ -3,9 +3,10 @@
 use prism_ui::elements::text;
 use prism_ui::prelude::*;
 
-use crate::commands::LayoutPreset;
+use crate::commands::{EditorCommand, LayoutPreset};
 use crate::i18n::EditorI18n;
 use crate::panels::PanelRegistry;
+use crate::toolchain::{ExternalToolsConfig, ToolProbe};
 
 /// Tool windows that are not contributed by the panel registry.
 pub const TOOL_WINDOWS: &[(&str, &str)] = &[
@@ -113,9 +114,23 @@ fn tall_root(layout: &mut WindowLayout) -> DockNode {
     })
 }
 
+/// Live External Tools state rendered inside the Project Settings window.
+pub struct ProjectSettingsCtx<'a> {
+    pub toolchain: &'a ExternalToolsConfig,
+    pub rustc_probe: &'a ToolProbe,
+    pub slangc_probe: &'a ToolProbe,
+    pub ide_probe: &'a ToolProbe,
+    pub status_message: Option<&'a str>,
+}
+
 /// Render a placeholder tool window body for `window_id` if it is one of the
 /// secondary tool panels; returns `None` for core panels handled by the registry.
-pub fn build_tool_window(window_id: &str, theme: &Theme, i18n: &EditorI18n) -> Option<ElementBox> {
+pub fn build_tool_window(
+    window_id: &str,
+    theme: &Theme,
+    i18n: &EditorI18n,
+    settings_ctx: Option<&ProjectSettingsCtx<'_>>,
+) -> Option<ElementBox> {
     match window_id {
         "console" => Some(build_console(theme, i18n)),
         "game" => Some(build_game(theme, i18n)),
@@ -124,9 +139,82 @@ pub fn build_tool_window(window_id: &str, theme: &Theme, i18n: &EditorI18n) -> O
         "audio_mixer" => Some(build_audio_mixer(theme, i18n)),
         "animation" => Some(build_animation(theme, i18n)),
         "package_manager" => Some(build_package_manager(theme, i18n)),
-        "project_settings" => Some(build_project_settings(theme, i18n)),
-        "build_settings" => Some(build_build_settings(theme, i18n)),
+        "project_settings" => Some(build_project_settings(theme, i18n, settings_ctx)),
+        "build_settings" => Some(build_build_settings(theme, i18n, settings_ctx)),
         _ => None,
+    }
+}
+
+/// Translate Project Settings / Build Settings UI actions into [`EditorCommand`]s.
+pub fn handle_tool_window_action(action: &UiAction, cmds: &mut Vec<EditorCommand>) -> bool {
+    match action {
+        UiAction::TextChanged { key, text } => {
+            if *key == "settings:rustc_path".into_node_key() {
+                cmds.push(EditorCommand::SetToolchainRustc(text.clone()));
+                return true;
+            }
+            if *key == "settings:slangc_path".into_node_key() {
+                cmds.push(EditorCommand::SetToolchainSlangc(text.clone()));
+                return true;
+            }
+            if *key == "settings:ide_path".into_node_key() {
+                cmds.push(EditorCommand::SetIdePath(text.clone()));
+                return true;
+            }
+            if *key == "settings:ide_args".into_node_key() {
+                cmds.push(EditorCommand::SetIdeArgs(text.clone()));
+                return true;
+            }
+            false
+        }
+        UiAction::Clicked(key) => {
+            if *key == "settings:rustc_reset".into_node_key() {
+                cmds.push(EditorCommand::SetToolchainRustc(String::new()));
+                return true;
+            }
+            if *key == "settings:slangc_reset".into_node_key() {
+                cmds.push(EditorCommand::SetToolchainSlangc(String::new()));
+                return true;
+            }
+            if *key == "settings:ide_kind".into_node_key() {
+                cmds.push(EditorCommand::CycleIdeKind);
+                return true;
+            }
+            if *key == "settings:probe".into_node_key() {
+                cmds.push(EditorCommand::RefreshToolProbes);
+                return true;
+            }
+            if *key == "settings:hr_code".into_node_key() {
+                cmds.push(EditorCommand::ToggleHotReloadCode);
+                return true;
+            }
+            if *key == "settings:hr_assets".into_node_key() {
+                cmds.push(EditorCommand::ToggleHotReloadAssets);
+                return true;
+            }
+            if *key == "settings:hr_shaders".into_node_key() {
+                cmds.push(EditorCommand::ToggleHotReloadShaders);
+                return true;
+            }
+            if *key == "build:run".into_node_key() {
+                cmds.push(EditorCommand::BuildProjectBinary);
+                return true;
+            }
+            if *key == "build:reload_code".into_node_key() {
+                cmds.push(EditorCommand::HotReloadCode);
+                return true;
+            }
+            if *key == "build:reload_assets".into_node_key() {
+                cmds.push(EditorCommand::HotReloadAssets);
+                return true;
+            }
+            if *key == "build:reload_shaders".into_node_key() {
+                cmds.push(EditorCommand::HotReloadShaders);
+                return true;
+            }
+            false
+        }
+        _ => false,
     }
 }
 
@@ -254,18 +342,179 @@ fn build_package_manager(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
         .child(info_row(theme, "prism-ui", "0.1.0 (Installed)"))
 }
 
-fn build_project_settings(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
-    panel_shell(theme, i18n.t("window.project_settings"))
-        .child(info_row(theme, "Graphics Backend", "Vulkan 1.3"))
-        .child(info_row(theme, "Fixed Timestep", "0.01667 s (60 Hz)"))
-        .child(info_row(theme, "Color Space", "Linear"))
-        .child(info_row(theme, "Input System", "Raw + Action Map"))
+fn build_project_settings(
+    theme: &Theme,
+    i18n: &EditorI18n,
+    settings_ctx: Option<&ProjectSettingsCtx<'_>>,
+) -> ElementBox {
+    let mut root = panel_shell(theme, i18n.t("window.project_settings"));
+    let Some(ctx) = settings_ctx else {
+        return root
+            .child(info_row(theme, "Graphics Backend", "Vulkan 1.3"))
+            .child(info_row(theme, "Fixed Timestep", "0.01667 s (60 Hz)"));
+    };
+    let tc = ctx.toolchain;
+    let rustc_color = if ctx.rustc_probe.valid {
+        theme.accent
+    } else {
+        theme.muted
+    };
+    let slangc_color = if ctx.slangc_probe.valid {
+        theme.accent
+    } else {
+        theme.muted
+    };
+    let ide_color = if ctx.ide_probe.valid {
+        theme.accent
+    } else {
+        theme.muted
+    };
+
+    root = root
+        .child(text(
+            theme.text_strong,
+            theme.font_size_small,
+            "External Tools (Project Compilation Only)",
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .child(
+                    text(theme.text_soft, theme.font_size_small, "rustc").width(Length::Px(60.0)),
+                )
+                .child(
+                    text_field(
+                        "settings:rustc_path",
+                        &tc.rustc_path,
+                        "Auto (PATH) or /path/to/rustc",
+                    )
+                    .grow(1.0),
+                )
+                .child(button("settings:rustc_reset", "PATH")),
+        )
+        .child(text(
+            rustc_color,
+            theme.font_size_small,
+            ctx.rustc_probe.summary(),
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .child(
+                    text(theme.text_soft, theme.font_size_small, "slangc").width(Length::Px(60.0)),
+                )
+                .child(
+                    text_field(
+                        "settings:slangc_path",
+                        &tc.slangc_path,
+                        "Auto (PATH) or /path/to/slangc",
+                    )
+                    .grow(1.0),
+                )
+                .child(button("settings:slangc_reset", "PATH")),
+        )
+        .child(text(
+            slangc_color,
+            theme.font_size_small,
+            ctx.slangc_probe.summary(),
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .child(text(theme.text_soft, theme.font_size_small, "IDE").width(Length::Px(60.0)))
+                .child(button("settings:ide_kind", tc.ide_kind.display_name()))
+                .child(
+                    text_field(
+                        "settings:ide_path",
+                        &tc.ide_path,
+                        "Optional IDE executable path",
+                    )
+                    .grow(1.0),
+                ),
+        )
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .child(
+                    text(theme.text_soft, theme.font_size_small, "IDE Args")
+                        .width(Length::Px(60.0)),
+                )
+                .child(
+                    text_field(
+                        "settings:ide_args",
+                        &tc.ide_args,
+                        "{project} -g {file}:{line}",
+                    )
+                    .grow(1.0),
+                )
+                .child(button("settings:probe", "Detect")),
+        )
+        .child(text(
+            ide_color,
+            theme.font_size_small,
+            ctx.ide_probe.summary(),
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .child(toggle_button(
+                    "settings:hr_code",
+                    "Hot Reload Code",
+                    tc.hot_reload_code,
+                ))
+                .child(toggle_button(
+                    "settings:hr_assets",
+                    "Hot Reload Assets",
+                    tc.hot_reload_assets,
+                ))
+                .child(toggle_button(
+                    "settings:hr_shaders",
+                    "Hot Reload Shaders",
+                    tc.hot_reload_shaders,
+                )),
+        );
+
+    if let Some(status) = ctx.status_message {
+        root = root.child(text(theme.text, theme.font_size_small, status));
+    }
+    root
 }
 
-fn build_build_settings(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
-    panel_shell(theme, i18n.t("window.build_settings"))
-        .child(info_row(theme, "Target Platform", "Windows x86_64"))
-        .child(info_row(theme, "Entry Scene", "scenes/main.scene.json"))
-        .child(info_row(theme, "Compression", "LZ4"))
-        .child(button("build:run", "Build"))
+fn build_build_settings(
+    theme: &Theme,
+    i18n: &EditorI18n,
+    settings_ctx: Option<&ProjectSettingsCtx<'_>>,
+) -> ElementBox {
+    let project_root = settings_ctx
+        .map(|c| c.toolchain.project_root.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_string());
+    let mut panel = panel_shell(theme, i18n.t("window.build_settings"))
+        .child(info_row(theme, "Project Root", &project_root))
+        .child(info_row(
+            theme,
+            "Entry Scene",
+            "assets/scenes/default.scene.json",
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .child(button("build:run", "Build Standalone Binary"))
+                .child(button("build:reload_code", "Reload Code"))
+                .child(button("build:reload_assets", "Reload Assets"))
+                .child(button("build:reload_shaders", "Reload Shaders")),
+        );
+    if let Some(status) = settings_ctx.and_then(|c| c.status_message) {
+        panel = panel.child(text(theme.text, theme.font_size_small, status));
+    }
+    panel
 }

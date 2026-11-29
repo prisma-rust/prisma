@@ -1076,6 +1076,24 @@ impl ProjectModule {
         Self::load_with_fingerprint(path, prism_scene::builtin_schema_fingerprint())
     }
 
+    /// Copy the module binary to a unique temporary file before loading so
+    /// subsequent rebuilds can overwrite the original `.so`/`.dll` without OS locks.
+    pub fn load_copy(path: impl AsRef<Path>) -> Result<Self, ProjectModuleError> {
+        static COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let src = path.as_ref();
+        let seq = COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("so");
+        let tmp = std::env::temp_dir().join(format!(
+            "prisma_hot_reload_{}_{seq}.{ext}",
+            std::process::id()
+        ));
+        if std::fs::copy(src, &tmp).is_ok() {
+            Self::load(&tmp)
+        } else {
+            Self::load(src)
+        }
+    }
+
     /// Load and validate a project module against a specific component registry.
     pub fn load_with_registry(
         path: impl AsRef<Path>,

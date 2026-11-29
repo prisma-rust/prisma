@@ -192,57 +192,79 @@ pub fn editor_toolbar(
             "Prisma Editor",
         ))
         .child(divider(true))
-        .child(toolbar_toggle_icon(
-            icons,
-            theme,
-            "gizmo:translate",
-            IconKind::Move,
-            "W",
-            gizmo == GizmoMode::Translate,
-        ))
-        .child(toolbar_toggle_icon(
-            icons,
-            theme,
-            "gizmo:rotate",
-            IconKind::Rotate,
-            "E",
-            gizmo == GizmoMode::Rotate,
-        ))
-        .child(toolbar_toggle_icon(
-            icons,
-            theme,
-            "gizmo:scale",
-            IconKind::Scale,
-            "R",
-            gizmo == GizmoMode::Scale,
-        ))
+        .child(
+            toolbar_toggle_icon(
+                icons,
+                theme,
+                "gizmo:translate",
+                IconKind::Move,
+                "W",
+                gizmo == GizmoMode::Translate,
+            )
+            .tooltip("Translate (W)"),
+        )
+        .child(
+            toolbar_toggle_icon(
+                icons,
+                theme,
+                "gizmo:rotate",
+                IconKind::Rotate,
+                "E",
+                gizmo == GizmoMode::Rotate,
+            )
+            .tooltip("Rotate (E)"),
+        )
+        .child(
+            toolbar_toggle_icon(
+                icons,
+                theme,
+                "gizmo:scale",
+                IconKind::Scale,
+                "R",
+                gizmo == GizmoMode::Scale,
+            )
+            .tooltip("Scale (R)"),
+        )
         .child(spacer())
-        .child(toolbar_toggle_icon(
-            icons,
-            theme,
-            "toolbar:play",
-            if playing {
-                IconKind::Stop
+        .child(
+            toolbar_toggle_icon(
+                icons,
+                theme,
+                "toolbar:play",
+                if playing {
+                    IconKind::Stop
+                } else {
+                    IconKind::Play
+                },
+                if playing { "Stop" } else { "Play" },
+                playing,
+            )
+            .tooltip(if playing {
+                "Stop simulation"
             } else {
-                IconKind::Play
-            },
-            if playing { "Stop" } else { "Play" },
-            playing,
-        ))
-        .child(toolbar_button_icon(
-            icons,
-            theme,
-            "toolbar:undo",
-            IconKind::Undo,
-            if can_undo { "Undo" } else { "Undo (0)" },
-        ))
-        .child(toolbar_button_icon(
-            icons,
-            theme,
-            "toolbar:redo",
-            IconKind::Redo,
-            if can_redo { "Redo" } else { "Redo (0)" },
-        ))
+                "Play simulation"
+            }),
+        )
+        .child(
+            toolbar_button_icon(
+                icons,
+                theme,
+                "toolbar:undo",
+                IconKind::Undo,
+                if can_undo { "Undo" } else { "Undo (0)" },
+            )
+            .tooltip("Undo (Ctrl+Z)"),
+        )
+        .child(
+            toolbar_button_icon(
+                icons,
+                theme,
+                "toolbar:redo",
+                IconKind::Redo,
+                if can_redo { "Redo" } else { "Redo (0)" },
+            )
+            .tooltip("Redo (Ctrl+Y)"),
+        )
 }
 
 /// Translate toolbar widget actions into [`EditorCommand`]s.

@@ -101,6 +101,7 @@ pub struct ElementBox {
     drag_source: Option<DragPayload>,
     drop_target: bool,
     hover_target: bool,
+    tooltip: Option<String>,
     margin: Edges,
     anchor: Option<Anchor>,
     children: Vec<ChildBuilder>,
@@ -123,6 +124,7 @@ impl Default for ElementBox {
             drag_source: None,
             drop_target: false,
             hover_target: false,
+            tooltip: None,
             margin: Edges::default(),
             anchor: None,
             children: Vec::new(),
@@ -388,6 +390,13 @@ impl ElementBox {
         self
     }
 
+    /// Attach a delayed hover tooltip anchored below this node.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
+        self.hover_target = true;
+        self
+    }
+
     /// Anchor this node to another node's rect instead of its layout position.
     ///
     /// The popup hangs below the target; nested menus use
@@ -461,6 +470,9 @@ impl UiElement for ElementBox {
         }
         if self.hover_target {
             ctx.tree.hover_targets.insert(id, ());
+        }
+        if let Some(tip) = self.tooltip {
+            ctx.tree.tooltips.insert(id, tip);
         }
         if let Some(anchor) = self.anchor {
             ctx.tree.anchors.insert(id, anchor);
@@ -596,6 +608,26 @@ pub fn button(key: impl IntoNodeKey, text: impl Into<String>) -> ElementBox {
 
 pub fn toggle_button(key: impl IntoNodeKey, text: impl Into<String>, active: bool) -> ElementBox {
     button_core(key, text, Some(active))
+}
+
+/// Mount the currently active delayed tooltip into the overlay layer, if any.
+pub fn mount_active_tooltip(ctx: &mut UiContext<'_>, theme: &crate::theme::Theme, viewport: Vec2) {
+    let Some((target, tip)) = ctx.tree.active_tooltip().map(|(k, s)| (k, s.to_string())) else {
+        return;
+    };
+    let overlay = ctx.tree.overlay_root(viewport);
+    ctx.with_parent(overlay, |ctx| {
+        ctx.mount(
+            ElementBox::default()
+                .key(("ui", "tooltip"))
+                .anchored(target, Vec2::new(0.0, 6.0), PopupAlign::Start)
+                .padding(Edges::symmetric(8.0, 4.0))
+                .bg(theme.panel)
+                .border(1.0, theme.border)
+                .radius(theme.menu_item_radius)
+                .child(text(theme.text_strong, theme.font_size_small, tip)),
+        );
+    });
 }
 
 pub fn text_field(

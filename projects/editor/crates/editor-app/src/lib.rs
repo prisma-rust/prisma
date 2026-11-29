@@ -5,25 +5,35 @@
 pub mod about;
 pub mod bridge;
 pub mod commands;
+pub mod hot_reload;
 pub mod i18n;
 pub mod inspector;
 pub mod menus;
 pub mod panels;
+pub mod project_build;
 pub mod state;
+pub mod toolchain;
 pub mod widgets;
 pub mod windows;
 
+use std::path::PathBuf;
+
 use glam::Vec2;
 use prism_app::Subsystem;
+use prism_runtime_host::{ProjectModule, ProjectSession};
 use prism_ui::prelude::*;
 
 use crate::about::{about_default_rect, build_about_body_localized, ABOUT_CLOSE_KEY};
 use crate::commands::{EditorCommand, LayoutPreset, ReversibleCommand, UndoStack};
+use crate::hot_reload::ProjectHotReloader;
 use crate::i18n::EditorI18n;
 use crate::menus::{build_menus, menu_actions_to_commands};
 use crate::panels::{EditorPanel, EditorPlugin, PanelRegistry, PanelViewCtx};
+use crate::project_build::{build_project_binary, SdkLayout};
 use crate::state::{EditorDocument, EditorSession};
+use crate::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::widgets::{editor_toolbar, toolbar_action_to_command};
+use crate::windows::ProjectSettingsCtx;
 
 pub use crate::state::{EditorEntity, GizmoMode};
 
@@ -57,6 +67,37 @@ pub struct EditorUiState {
     last_frame_sig: Option<u64>,
     /// Whether any UI animation is still running.
     has_active_animations: bool,
+    /// Per-project External Tools configuration (`rustc`, `slangc`, IDE).
+    pub toolchain: ExternalToolsConfig,
+    /// Cached probe result for the configured `rustc`.
+    pub rustc_probe: ToolProbe,
+    /// Cached probe result for the configured `slangc`.
+    pub slangc_probe: ToolProbe,
+    /// Cached probe result for the configured external IDE.
+    pub ide_probe: ToolProbe,
+    /// Discovered precompiled Engine SDK (for source-free project builds).
+    pub sdk: Option<SdkLayout>,
+    /// File watcher for project code, assets, and shaders.
+    hot_reloader: ProjectHotReloader,
+    /// Path of the most recently hot-reloaded project cdylib.
+    pub loaded_module_path: Option<PathBuf>,
+    /// Last build / hot-reload / IDE launch status message.
+    pub status_message: Option<String>,
+}
+
+std::thread_local! {
+    static HOT_PROJECT_SESSION: std::cell::RefCell<Option<ProjectSession>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn unprobed_default(label: &str) -> ToolProbe {
+    ToolProbe {
+        executable: None,
+        source: ToolSource::SystemPath,
+        version: None,
+        valid: false,
+        error: Some(format!("{label} (click Detect to probe)")),
+    }
 }
 
 impl Default for EditorUiState {
@@ -69,6 +110,7 @@ impl Default for EditorUiState {
             &i18n,
             ABOUT_CLOSE_KEY.into_node_key(),
         );
+        let toolchain = ExternalToolsConfig::default();
         Self {
             doc: EditorDocument::default(),
             session: EditorSession::default(),
@@ -87,6 +129,14 @@ impl Default for EditorUiState {
             exit_requested: false,
             last_frame_sig: None,
             has_active_animations: false,
+            toolchain,
+            rustc_probe: unprobed_default("rustc"),
+            slangc_probe: unprobed_default("slangc"),
+            ide_probe: unprobed_default("IDE"),
+            sdk: None,
+            hot_reloader: ProjectHotReloader::default(),
+            loaded_module_path: None,
+            status_message: None,
         }
     }
 }
@@ -215,7 +265,159 @@ impl EditorUiState {
                         self.doc.dirty = true;
                     }
                 }
+                EditorCommand::SetToolchainRustc(path) => {
+                    self.toolchain.rustc_path = path;
+                    self.rustc_probe = self.toolchain.probe_rustc();
+                    let _ = self.toolchain.save();
+                    self.sync_sdk_cargo_config();
+                }
+                EditorCommand::SetToolchainSlangc(path) => {
+                    self.toolchain.slangc_path = path;
+                    self.slangc_probe = self.toolchain.probe_slangc();
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::CycleIdeKind => {
+                    self.toolchain.ide_kind = self.toolchain.ide_kind.next();
+                    self.ide_probe = self.toolchain.probe_ide();
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::SetIdePath(path) => {
+                    self.toolchain.ide_path = path;
+                    self.ide_probe = self.toolchain.probe_ide();
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::SetIdeArgs(args) => {
+                    self.toolchain.ide_args = args;
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::RefreshToolProbes => self.refresh_tool_probes(),
+                EditorCommand::ToggleHotReloadCode => {
+                    self.toolchain.hot_reload_code = !self.toolchain.hot_reload_code;
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::ToggleHotReloadAssets => {
+                    self.toolchain.hot_reload_assets = !self.toolchain.hot_reload_assets;
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::ToggleHotReloadShaders => {
+                    self.toolchain.hot_reload_shaders = !self.toolchain.hot_reload_shaders;
+                    let _ = self.toolchain.save();
+                }
+                EditorCommand::OpenInIde { path, line } => {
+                    let p = PathBuf::from(&path);
+                    match self.toolchain.launch_ide(&p, line) {
+                        Ok(()) => {
+                            self.status_message = Some(format!("Opened {path} in IDE"));
+                        }
+                        Err(err) => {
+                            self.status_message = Some(err);
+                        }
+                    }
+                }
+                EditorCommand::BuildProjectBinary => {
+                    self.refresh_tool_probes();
+                    self.sync_sdk_cargo_config();
+                    match build_project_binary(
+                        &self.toolchain,
+                        &self.rustc_probe,
+                        &self.slangc_probe,
+                        self.sdk.as_ref(),
+                    ) {
+                        Ok(msg) => self.status_message = Some(msg),
+                        Err(err) => self.status_message = Some(format!("Build failed: {err}")),
+                    }
+                }
+                EditorCommand::HotReloadCode => self.perform_code_hot_reload(),
+                EditorCommand::HotReloadAssets => self.perform_asset_hot_reload(),
+                EditorCommand::HotReloadShaders => self.perform_shader_hot_reload(&[]),
             }
+        }
+    }
+
+    /// Re-probe `rustc`, `slangc`, and the configured IDE, and discover any Engine SDK.
+    pub fn refresh_tool_probes(&mut self) {
+        self.rustc_probe = self.toolchain.probe_rustc();
+        self.slangc_probe = self.toolchain.probe_slangc();
+        self.ide_probe = self.toolchain.probe_ide();
+        if self.sdk.is_none() {
+            self.sdk = SdkLayout::discover();
+        }
+    }
+
+    fn sync_sdk_cargo_config(&self) {
+        if let Some(sdk) = &self.sdk {
+            let _ = sdk.sync_project_cargo_config(&self.toolchain.project_root, &self.rustc_probe);
+        }
+    }
+
+    fn perform_code_hot_reload(&mut self) {
+        if !self.rustc_probe.valid {
+            self.rustc_probe = self.toolchain.probe_rustc();
+        }
+        match ProjectHotReloader::reload_code(
+            &self.toolchain,
+            &self.rustc_probe,
+            &self.slangc_probe,
+            self.sdk.as_ref(),
+        ) {
+            Ok(cdylib) => match ProjectModule::load_copy(&cdylib).and_then(ProjectModule::start) {
+                Ok(session) => {
+                    HOT_PROJECT_SESSION.with(|slot| {
+                        *slot.borrow_mut() = Some(session);
+                    });
+                    self.loaded_module_path = Some(cdylib.clone());
+                    self.status_message = Some(format!("Hot reloaded code: {}", cdylib.display()));
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("Module load error: {err}"));
+                }
+            },
+            Err(err) => {
+                self.status_message = Some(format!("Code reload failed: {err}"));
+            }
+        }
+    }
+
+    fn perform_asset_hot_reload(&mut self) {
+        let scanned = ProjectHotReloader::scan_project_assets(&self.toolchain.project_root);
+        if !scanned.is_empty() {
+            self.doc.assets = scanned;
+        }
+        self.status_message = Some(format!(
+            "Assets refreshed ({} files)",
+            self.doc.assets.len()
+        ));
+    }
+
+    fn perform_shader_hot_reload(&mut self, changed: &[PathBuf]) {
+        if !self.slangc_probe.valid {
+            self.slangc_probe = self.toolchain.probe_slangc();
+        }
+        match ProjectHotReloader::reload_shaders(
+            &self.slangc_probe,
+            &self.toolchain.project_root,
+            changed,
+        ) {
+            Ok(compiled) => {
+                self.status_message = Some(format!("Compiled {} shader(s)", compiled.len()));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Shader reload failed: {err}"));
+            }
+        }
+    }
+
+    /// Poll project directories and trigger hot reload for changed code, assets, or shaders.
+    pub fn poll_hot_reload(&mut self) {
+        let batch = self.hot_reloader.poll_changes(&self.toolchain);
+        if !batch.shaders_changed.is_empty() {
+            self.perform_shader_hot_reload(&batch.shaders_changed);
+        }
+        if !batch.assets_changed.is_empty() {
+            self.perform_asset_hot_reload();
+        }
+        if !batch.code_changed.is_empty() {
+            self.perform_code_hot_reload();
         }
     }
 
@@ -300,19 +502,30 @@ impl EditorUiState {
                         .child(divider(false)),
                 );
                 let i18n = &self.i18n;
+                let settings_ctx = ProjectSettingsCtx {
+                    toolchain: &self.toolchain,
+                    rustc_probe: &self.rustc_probe,
+                    slangc_probe: &self.slangc_probe,
+                    ide_probe: &self.ide_probe,
+                    status_message: self.status_message.as_deref(),
+                };
                 self.window_layout
                     .mount(ui, overlay, &theme, workspace, &mut |win_id, ui| {
                         if win_id.as_str() == "about" {
                             ui.mount(build_about_body_localized(&theme, i18n));
                         } else if !self.panels.mount_panel(win_id.as_str(), &view_ctx, ui) {
-                            if let Some(body) =
-                                windows::build_tool_window(win_id.as_str(), &theme, i18n)
-                            {
+                            if let Some(body) = windows::build_tool_window(
+                                win_id.as_str(),
+                                &theme,
+                                i18n,
+                                Some(&settings_ctx),
+                            ) {
                                 ui.mount(body);
                             }
                         }
                     });
             });
+            mount_active_tooltip(&mut ui, &theme, viewport_size);
         }
 
         {
@@ -341,7 +554,7 @@ impl EditorUiState {
 
         {
             let definitions = self.menus();
-            self.menu.sync_hover(&self.tree, |id| {
+            self.menu.sync_hover_timed(&self.tree, dt, |id| {
                 definitions
                     .iter()
                     .find(|menu| menu.id == id)
@@ -349,7 +562,17 @@ impl EditorUiState {
             });
         }
 
-        let menu_actions = self.menu.handle_actions(&actions);
+        let mut menu_actions = self.menu.handle_actions(&actions);
+        {
+            let definitions = self.menus();
+            if self.menu.open().is_some() {
+                menu_actions.extend(self.menu.step_keyboard(input, &definitions));
+            } else if !self.tree.is_text_input_focused() || input.ctrl_held || input.alt_held {
+                if let Some(action) = MenuState::match_shortcut(&definitions, input) {
+                    menu_actions.push(action);
+                }
+            }
+        }
         let mut cmds = menu_actions_to_commands(menu_actions);
         {
             let view_ctx = PanelViewCtx {
@@ -369,6 +592,9 @@ impl EditorUiState {
                 }
                 if let Some(cmd) = toolbar_action_to_command(action) {
                     cmds.push(cmd);
+                    continue;
+                }
+                if windows::handle_tool_window_action(action, &mut cmds) {
                     continue;
                 }
                 self.panels.handle_action(action, &view_ctx, &mut cmds);
@@ -468,7 +694,15 @@ pub fn build_app() -> prism_app::App {
     {
         let _state = prism_engine::util::timing::span("editor::state_default");
         let world = app.engine_mut().world_mut();
-        world.insert_resource(EditorUiState::default());
+        let mut editor_state = EditorUiState::default();
+        editor_state.toolchain =
+            ExternalToolsConfig::load_or_default(editor_state.toolchain.project_root.clone());
+        editor_state.refresh_tool_probes();
+        let scanned = ProjectHotReloader::scan_project_assets(&editor_state.toolchain.project_root);
+        if !scanned.is_empty() {
+            editor_state.doc.assets = scanned;
+        }
+        world.insert_resource(editor_state);
 
         let mut uploads = prism_engine::ui::PendingUiImageUploads::default();
         for kind in IconKind::ALL {

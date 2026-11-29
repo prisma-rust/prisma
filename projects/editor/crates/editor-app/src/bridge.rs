@@ -29,6 +29,13 @@ pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
         };
     };
     let [mx, my] = input.cursor_pos;
+    let pressed_keys: Vec<UiKey> = input
+        .pressed_keys
+        .iter()
+        .filter_map(|key| map_key_code(*key))
+        .collect();
+    let escape_pressed = pressed_keys.contains(&UiKey::Escape);
+    let backspace_pressed = pressed_keys.contains(&UiKey::Backspace);
     UiInput {
         pointer_pos: Vec2::new(mx, my),
         primary_down: input.left_held,
@@ -38,13 +45,42 @@ pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
         scroll_delta: Vec2::new(input.scroll_delta[0], input.scroll_delta[1]),
         shift_held: input.shift_held,
         ctrl_held: input.ctrl_held,
+        alt_held: false,
         text_committed: String::new(),
-        backspace_pressed: false,
-        escape_pressed: input
-            .pressed_keys
-            .contains(&prism_engine::input::KeyCode::Escape),
+        backspace_pressed,
+        escape_pressed,
+        pressed_keys,
         time_seconds,
     }
+}
+
+fn map_key_code(key: prism_engine::input::KeyCode) -> Option<UiKey> {
+    use prism_engine::input::KeyCode;
+    Some(match key {
+        KeyCode::Escape => UiKey::Escape,
+        KeyCode::Tab => UiKey::Tab,
+        KeyCode::Enter => UiKey::Enter,
+        KeyCode::Space => UiKey::Space,
+        KeyCode::ArrowUp => UiKey::ArrowUp,
+        KeyCode::ArrowDown => UiKey::ArrowDown,
+        KeyCode::ArrowLeft => UiKey::ArrowLeft,
+        KeyCode::ArrowRight => UiKey::ArrowRight,
+        KeyCode::KeyA => UiKey::Char('a'),
+        KeyCode::KeyD => UiKey::Char('d'),
+        KeyCode::KeyE => UiKey::Char('e'),
+        KeyCode::KeyQ => UiKey::Char('q'),
+        KeyCode::KeyS => UiKey::Char('s'),
+        KeyCode::KeyT => UiKey::Char('t'),
+        KeyCode::KeyW => UiKey::Char('w'),
+        KeyCode::Other(0x08) => UiKey::Backspace,
+        KeyCode::Other(0x2E) => UiKey::Delete,
+        KeyCode::Other(0x24) => UiKey::Home,
+        KeyCode::Other(0x23) => UiKey::End,
+        KeyCode::Other(code) if (b'A' as u32..=b'Z' as u32).contains(&code) => {
+            UiKey::Char((code as u8 as char).to_ascii_lowercase())
+        }
+        _ => return None,
+    })
 }
 
 /// Translate one widget draw command into packet quads.

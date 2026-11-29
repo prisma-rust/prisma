@@ -201,6 +201,24 @@ pub enum CursorHint {
     Grabbing,
 }
 
+/// Platform-independent key events consumed by [`UiTree`] and editor widgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiKey {
+    Escape,
+    Tab,
+    Enter,
+    Space,
+    Backspace,
+    Delete,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    Char(char),
+}
+
 /// Per-frame platform input snapshot fed into [`UiTree::process_input`].
 #[derive(Clone, Debug, Default)]
 pub struct UiInput {
@@ -212,9 +230,11 @@ pub struct UiInput {
     pub scroll_delta: Vec2,
     pub shift_held: bool,
     pub ctrl_held: bool,
+    pub alt_held: bool,
     pub text_committed: String,
     pub backspace_pressed: bool,
     pub escape_pressed: bool,
+    pub pressed_keys: Vec<UiKey>,
     pub time_seconds: f64,
 }
 
@@ -235,16 +255,25 @@ pub struct UiTree {
     /// tooltip anchors). They must be hit-testable or the pointer never
     /// enters them.
     pub hover_targets: SecondaryMap<NodeId, ()>,
+    pub tooltips: SecondaryMap<NodeId, String>,
     /// Root of the popup layer: drawn last and hit-tested first, so dropdowns
     /// and tooltips are never covered by the panels they belong to.
     overlay_root: Option<NodeId>,
     hovered_key: Option<NodeKey>,
+    pointer_pos: Vec2,
     active_pointer_key: Option<NodeKey>,
     focused_key: Option<NodeKey>,
     active_drag: Option<DragPayload>,
     retained_scroll: HashMap<NodeKey, Vec2>,
     retained_text: HashMap<NodeKey, TextEditable>,
     retained_drag: HashMap<NodeKey, (Option<f64>, f32)>,
+    tooltip_hovered: Option<NodeKey>,
+    tooltip_elapsed: f32,
+    tooltip_warm_elapsed: f32,
+    active_tooltip: Option<(NodeKey, String)>,
+    last_click_time: Option<f64>,
+    last_click_pos: Vec2,
+    click_streak: u8,
     actions: Vec<UiAction>,
     /// Fallback drop-shadow applied to text nodes without an explicit per-node shadow.
     pub default_text_shadow: Option<(Vec2, Color)>,
@@ -273,14 +302,23 @@ impl UiTree {
             drop_targets: SecondaryMap::new(),
             anchors: SecondaryMap::new(),
             hover_targets: SecondaryMap::new(),
+            tooltips: SecondaryMap::new(),
             overlay_root: None,
             hovered_key: None,
+            pointer_pos: Vec2::ZERO,
             active_pointer_key: None,
             focused_key: None,
             active_drag: None,
             retained_scroll: HashMap::new(),
             retained_text: HashMap::new(),
             retained_drag: HashMap::new(),
+            tooltip_hovered: None,
+            tooltip_elapsed: 0.0,
+            tooltip_warm_elapsed: 0.0,
+            active_tooltip: None,
+            last_click_time: None,
+            last_click_pos: Vec2::ZERO,
+            click_streak: 0,
             actions: Vec::new(),
             default_text_shadow: None,
             #[cfg(feature = "ui-tween")]
@@ -322,6 +360,7 @@ impl UiTree {
         self.drop_targets.clear();
         self.anchors.clear();
         self.hover_targets.clear();
+        self.tooltips.clear();
         self.actions.clear();
     }
 
@@ -351,6 +390,11 @@ impl UiTree {
     /// The popup layer node, if anything requested one this frame.
     pub fn overlay_layer(&self) -> Option<NodeId> {
         self.overlay_root
+    }
+
+    /// Pointer position from the latest [`Self::process_input`] call.
+    pub fn pointer_pos(&self) -> Vec2 {
+        self.pointer_pos
     }
 
     /// Whether `key` is under the pointer.
@@ -461,6 +505,12 @@ impl UiTree {
             y += anchor.offset.y;
             if anchor.side == PopupSide::Right && x + own.w > viewport.x {
                 x = target_rect.x - own.w + anchor.offset.x;
+            }
+            if anchor.side == PopupSide::Below
+                && y + own.h > viewport.y
+                && target_rect.y - own.h - anchor.offset.y >= 0.0
+            {
+                y = target_rect.y - own.h - anchor.offset.y;
             }
             let x = x.clamp(0.0, (viewport.x - own.w).max(0.0));
             let y = y.clamp(0.0, (viewport.y - own.h).max(0.0));
@@ -610,15 +660,69 @@ impl UiTree {
         }
     }
 
+    /// Active delayed tooltip target and text, if any.
+    pub fn active_tooltip(&self) -> Option<(NodeKey, &str)> {
+        self.active_tooltip
+            .as_ref()
+            .map(|(k, text)| (*k, text.as_str()))
+    }
+
+    /// Click streak (`1` = single, `2` = double, `3` = triple) from the latest press.
+    pub fn click_streak(&self) -> u8 {
+        self.click_streak
+    }
+
+    /// Whether a text-editable node currently holds keyboard focus.
+    pub fn is_text_input_focused(&self) -> bool {
+        self.focused_key
+            .and_then(|k| self.key_to_id.get(&k).copied())
+            .is_some_and(|id| self.text_editables.contains_key(id))
+    }
+
     pub fn step_animations(&mut self, dt: f32) -> bool {
+        self.step_tooltip(dt);
         #[cfg(feature = "ui-tween")]
         {
             self.tweens.step(dt)
         }
         #[cfg(not(feature = "ui-tween"))]
         {
-            let _ = dt;
             false
+        }
+    }
+
+    fn step_tooltip(&mut self, dt: f32) {
+        let hovered_tip = self.hovered_key.and_then(|key| {
+            let id = self.key_to_id.get(&key).copied()?;
+            let text = self.tooltips.get(id)?;
+            Some((key, text.clone()))
+        });
+        match hovered_tip {
+            Some((key, text)) => {
+                if self.tooltip_hovered == Some(key) {
+                    self.tooltip_elapsed += dt.max(0.0);
+                } else {
+                    self.tooltip_hovered = Some(key);
+                    self.tooltip_elapsed = 0.0;
+                }
+                let delay = if self.tooltip_warm_elapsed > 0.0 {
+                    0.05
+                } else {
+                    0.45
+                };
+                if self.tooltip_elapsed >= delay {
+                    self.active_tooltip = Some((key, text));
+                    self.tooltip_warm_elapsed = 0.6;
+                } else {
+                    self.active_tooltip = None;
+                }
+            }
+            None => {
+                self.tooltip_hovered = None;
+                self.tooltip_elapsed = 0.0;
+                self.active_tooltip = None;
+                self.tooltip_warm_elapsed = (self.tooltip_warm_elapsed - dt.max(0.0)).max(0.0);
+            }
         }
     }
 
@@ -718,10 +822,22 @@ impl UiTree {
 
     pub fn process_input(&mut self, input: &UiInput) -> Vec<UiAction> {
         self.actions.clear();
+        self.pointer_pos = input.pointer_pos;
         let hit = self.hit_test(input.pointer_pos);
         self.hovered_key = hit.and_then(|id| self.nodes.get(id)).map(|n| n.key);
 
         if input.primary_just_pressed {
+            let within_time = self
+                .last_click_time
+                .is_some_and(|t| (input.time_seconds - t).abs() <= 0.4);
+            let within_dist = input.pointer_pos.distance_squared(self.last_click_pos) <= 25.0;
+            self.click_streak = if within_time && within_dist {
+                self.click_streak.saturating_add(1).min(3)
+            } else {
+                1
+            };
+            self.last_click_time = Some(input.time_seconds);
+            self.last_click_pos = input.pointer_pos;
             self.active_pointer_key = self.hovered_key;
             if let Some(id) = hit {
                 let key = self.nodes[id].key;

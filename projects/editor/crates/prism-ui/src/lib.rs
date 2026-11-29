@@ -25,9 +25,9 @@ pub mod prelude {
     };
     pub use crate::draw::{TextAlign, UiDrawCommand, UiDrawList, UiTextureId};
     pub use crate::elements::{
-        button, canvas, col, divider, label, muted_label, numeric_field, row, spacer, text_field,
-        toggle_button, tree_view, vec3_field, viewport, virtual_list, ElementBox, UiContext,
-        UiElement, UiPalette,
+        button, canvas, col, divider, label, mount_active_tooltip, muted_label, numeric_field, row,
+        spacer, text_field, toggle_button, tree_view, vec3_field, viewport, virtual_list,
+        ElementBox, UiContext, UiElement, UiPalette,
     };
     pub use crate::i18n::{I18nTable, Locale};
     pub use crate::icons::{
@@ -45,7 +45,7 @@ pub mod prelude {
     pub use crate::svg::rasterize_lucide_svg;
     pub use crate::theme::{Theme, ThemePreset};
     pub use crate::tree::{
-        Anchor, CursorHint, IntoNodeKey, NodeId, NodeKey, PopupAlign, UiInput, UiTree,
+        Anchor, CursorHint, IntoNodeKey, NodeId, NodeKey, PopupAlign, UiInput, UiKey, UiTree,
     };
     #[cfg(feature = "ui-tween")]
     pub use crate::tween::{Ease, TweenProperty, TweenStore};

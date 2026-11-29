@@ -26,7 +26,7 @@ use crate::icons::{icon_view, IconKind, IconSet};
 use crate::material::Material;
 use crate::style::{Align, Color, FlexDirection, Justify, Length};
 use crate::theme::Theme;
-use crate::tree::{IntoNodeKey, NodeKey, PopupAlign};
+use crate::tree::{IntoNodeKey, NodeKey, PopupAlign, UiInput, UiKey};
 
 /// Node keys of the menu bar's own nodes.
 pub const MENU_BAR_KEY: &str = "menubar";
@@ -42,12 +42,17 @@ pub enum MenuAction {
     OpenChanged(Option<String>),
 }
 
+/// Dwell duration before switching when the pointer stops inside the prediction cone.
+const SUBMENU_CONE_DWELL_SECS: f32 = 0.3;
+/// Squared movement threshold below which the pointer is considered stationary.
+const POINTER_MOVE_EPS_SQ: f32 = 1e-4;
+
 /// Which menu is open, if any, plus the item currently hovered in it.
 ///
 /// Kept separate from [`UiTree`] because it is editor policy, not generic UI
 /// state: a host may persist it, reset it on focus loss, or drive it from a
 /// keyboard handler.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuState {
     open: Option<String>,
     /// Open submenu labels inside the open menu, outermost first.
@@ -56,6 +61,12 @@ pub struct MenuState {
     /// still exist, and then read back while mounting the next frame. Resolving
     /// during the build would query a tree that `begin_frame` just cleared.
     submenu_branch: Vec<String>,
+    /// Pointer position from the previous frame, used as the apex of the submenu prediction cone.
+    prev_pointer_pos: Option<Vec2>,
+    /// Accumulated stationary time while the pointer rests inside the prediction cone.
+    dwell_elapsed: f32,
+    /// Index of the keyboard-focused entry inside the innermost open panel.
+    keyboard_item: Option<usize>,
 }
 
 impl MenuState {
@@ -89,6 +100,26 @@ impl MenuState {
         tree: &crate::tree::UiTree,
         entries_of: impl Fn(&str) -> Option<Vec<MenuEntry>>,
     ) -> bool {
+        self.sync_hover_timed(tree, 0.0, entries_of)
+    }
+
+    /// Recompute the open submenu branch using `dt` to advance the prediction-cone dwell timer.
+    ///
+    /// While an open submenu's prediction cone (triangle from the previous pointer
+    /// position to the two corners of the submenu's near edge) contains the current
+    /// pointer position, sibling hover switches are suppressed until the pointer
+    /// leaves the cone or remains stationary inside it for 300 ms.
+    pub fn sync_hover_timed(
+        &mut self,
+        tree: &crate::tree::UiTree,
+        dt: f32,
+        entries_of: impl Fn(&str) -> Option<Vec<MenuEntry>>,
+    ) -> bool {
+        let current_pos = tree.pointer_pos();
+        let prev_pos = self.prev_pointer_pos.replace(current_pos);
+        let moved =
+            prev_pos.is_some_and(|prev| prev.distance_squared(current_pos) > POINTER_MOVE_EPS_SQ);
+
         if self.open.is_some() {
             if let Some(MenuNodeKey::Trigger(hovered_id)) =
                 tree.hovered().and_then(MenuNodeKey::parse)
@@ -96,6 +127,8 @@ impl MenuState {
                 if self.open.as_deref() != Some(hovered_id.as_str()) {
                     self.open = Some(hovered_id);
                     self.submenu_branch.clear();
+                    self.dwell_elapsed = 0.0;
+                    self.keyboard_item = None;
                     return true;
                 }
             }
@@ -103,6 +136,8 @@ impl MenuState {
         let Some(menu_id) = self.open.clone() else {
             let changed = !self.submenu_branch.is_empty();
             self.submenu_branch.clear();
+            self.dwell_elapsed = 0.0;
+            self.keyboard_item = None;
             return changed;
         };
         let Some(entries) = entries_of(&menu_id) else {
@@ -113,10 +148,71 @@ impl MenuState {
             branch = self.submenu_branch.clone();
         }
         if branch == self.submenu_branch {
+            self.dwell_elapsed = 0.0;
             return false;
         }
+        if moved {
+            self.keyboard_item = None;
+        }
+        if branch.starts_with(&self.submenu_branch) {
+            self.submenu_branch = branch;
+            self.dwell_elapsed = 0.0;
+            return true;
+        }
+        let common = self
+            .submenu_branch
+            .iter()
+            .zip(branch.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let in_cone = prev_pos.is_some_and(|prev| {
+            self.pointer_in_prediction_cone(tree, &menu_id, common, prev, current_pos)
+        });
+        if in_cone {
+            if moved {
+                self.dwell_elapsed = 0.0;
+                return false;
+            }
+            self.dwell_elapsed += dt.max(0.0);
+            if self.dwell_elapsed < SUBMENU_CONE_DWELL_SECS {
+                return false;
+            }
+        }
         self.submenu_branch = branch;
+        self.dwell_elapsed = 0.0;
         true
+    }
+
+    /// Whether `current_pos` lies inside the aiming triangle of any open submenu
+    /// at or below `from_depth`.
+    fn pointer_in_prediction_cone(
+        &self,
+        tree: &crate::tree::UiTree,
+        menu_id: &str,
+        from_depth: usize,
+        prev_pos: Vec2,
+        current_pos: Vec2,
+    ) -> bool {
+        let mut scope = menu_id.to_string();
+        for (depth, label) in self.submenu_branch.iter().enumerate() {
+            scope = format!("{scope}/{label}");
+            if depth < from_depth {
+                continue;
+            }
+            let panel_key = ("menu", "dropdown", scope.as_str()).into_node_key();
+            let Some(panel_id) = tree.node_by_key(panel_key) else {
+                continue;
+            };
+            let Some(panel_node) = tree.node(panel_id) else {
+                continue;
+            };
+            if let Some((c1, c2)) = submenu_near_edge(panel_node.computed_rect, prev_pos) {
+                if point_in_triangle(current_pos, prev_pos, c1, c2) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Whether the pointer is inside a panel the current branch already opened.
@@ -137,6 +233,8 @@ impl MenuState {
 
     /// Close any open submenu branch. Returns whether anything changed.
     pub fn close_submenus(&mut self) -> bool {
+        self.dwell_elapsed = 0.0;
+        self.keyboard_item = None;
         !self.submenu_branch.is_empty() && {
             self.submenu_branch.clear();
             true
@@ -145,6 +243,9 @@ impl MenuState {
 
     /// Close every menu. Returns whether anything actually changed.
     pub fn close(&mut self) -> bool {
+        self.dwell_elapsed = 0.0;
+        self.keyboard_item = None;
+        self.submenu_branch.clear();
         self.open.take().is_some()
     }
 
@@ -154,6 +255,9 @@ impl MenuState {
             return false;
         }
         self.open = Some(id.to_string());
+        self.submenu_branch.clear();
+        self.dwell_elapsed = 0.0;
+        self.keyboard_item = None;
         true
     }
 
@@ -164,6 +268,157 @@ impl MenuState {
         } else {
             self.open_menu(id)
         }
+    }
+
+    /// Node key of the currently keyboard-focused row in the active menu panel, if any.
+    pub fn keyboard_focused_key(&self, menus: &[Menu]) -> Option<NodeKey> {
+        let idx = self.keyboard_item?;
+        let (scope, entries) = self.active_panel_entries(menus)?;
+        let entry = entries.get(idx)?;
+        match entry {
+            MenuEntry::Item { command, .. } | MenuEntry::Checkbox { command, .. } => {
+                Some(MenuNodeKey::item_key(&scope, command))
+            }
+            MenuEntry::Submenu { label, .. } => Some(submenu_row_key(&scope, label)),
+            MenuEntry::Separator => None,
+        }
+    }
+
+    /// Handle `Escape`, arrow keys, `Enter`, and `Space` while a menu is open.
+    pub fn step_keyboard(&mut self, input: &UiInput, menus: &[Menu]) -> Vec<MenuAction> {
+        let Some(menu_id) = self.open.clone() else {
+            return Vec::new();
+        };
+        let esc = input.escape_pressed || input.pressed_keys.contains(&UiKey::Escape);
+        if esc {
+            if self.submenu_branch.pop().is_some() {
+                self.dwell_elapsed = 0.0;
+                self.keyboard_item = None;
+                return Vec::new();
+            }
+            self.close();
+            return vec![MenuAction::OpenChanged(None)];
+        }
+
+        let mut out = Vec::new();
+        for &key in &input.pressed_keys {
+            match key {
+                UiKey::ArrowDown => {
+                    if let Some((_, entries)) = self.active_panel_entries(menus) {
+                        self.keyboard_item = next_selectable_index(entries, self.keyboard_item, 1);
+                    }
+                }
+                UiKey::ArrowUp => {
+                    if let Some((_, entries)) = self.active_panel_entries(menus) {
+                        self.keyboard_item = next_selectable_index(entries, self.keyboard_item, -1);
+                    }
+                }
+                UiKey::ArrowRight => {
+                    if let Some(MenuEntry::Submenu { label, .. }) = self
+                        .keyboard_item
+                        .and_then(|i| self.active_panel_entries(menus).and_then(|(_, e)| e.get(i)))
+                        .cloned()
+                    {
+                        self.submenu_branch.push(label);
+                        self.dwell_elapsed = 0.0;
+                        if let Some((_, entries)) = self.active_panel_entries(menus) {
+                            self.keyboard_item = next_selectable_index(entries, None, 1);
+                        } else {
+                            self.keyboard_item = None;
+                        }
+                    } else if let Some(next_id) = adjacent_menu_id(menus, &menu_id, 1) {
+                        self.open_menu(&next_id);
+                        self.keyboard_item = None;
+                        out.push(MenuAction::OpenChanged(Some(next_id)));
+                    }
+                }
+                UiKey::ArrowLeft => {
+                    if self.submenu_branch.pop().is_some() {
+                        self.dwell_elapsed = 0.0;
+                        self.keyboard_item = None;
+                    } else if let Some(prev_id) = adjacent_menu_id(menus, &menu_id, -1) {
+                        self.open_menu(&prev_id);
+                        self.keyboard_item = None;
+                        out.push(MenuAction::OpenChanged(Some(prev_id)));
+                    }
+                }
+                UiKey::Enter | UiKey::Space => {
+                    let selected = self
+                        .keyboard_item
+                        .and_then(|i| self.active_panel_entries(menus).and_then(|(_, e)| e.get(i)))
+                        .cloned();
+                    match selected {
+                        Some(MenuEntry::Item {
+                            command,
+                            enabled: true,
+                            ..
+                        }) => {
+                            self.close();
+                            out.push(MenuAction::Command(command));
+                            out.push(MenuAction::OpenChanged(None));
+                        }
+                        Some(MenuEntry::Checkbox {
+                            command,
+                            checked,
+                            enabled: true,
+                            ..
+                        }) => {
+                            self.close();
+                            out.push(MenuAction::Toggled {
+                                command,
+                                value: !checked,
+                            });
+                            out.push(MenuAction::OpenChanged(None));
+                        }
+                        Some(MenuEntry::Submenu { label, .. }) => {
+                            self.submenu_branch.push(label);
+                            self.dwell_elapsed = 0.0;
+                            if let Some((_, entries)) = self.active_panel_entries(menus) {
+                                self.keyboard_item = next_selectable_index(entries, None, 1);
+                            } else {
+                                self.keyboard_item = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn active_panel_entries<'a>(&self, menus: &'a [Menu]) -> Option<(String, &'a [MenuEntry])> {
+        let menu_id = self.open.as_deref()?;
+        let open_menu = menus.iter().find(|m| m.id == menu_id)?;
+        let mut entries: &[MenuEntry] = &open_menu.entries;
+        let mut scope = open_menu.id.clone();
+        for label in &self.submenu_branch {
+            let Some(MenuEntry::Submenu {
+                entries: children, ..
+            }) = entries
+                .iter()
+                .find(|entry| matches!(entry, MenuEntry::Submenu { label: l, .. } if l == label))
+            else {
+                break;
+            };
+            scope = format!("{scope}/{label}");
+            entries = children;
+        }
+        Some((scope, entries))
+    }
+
+    /// Match a global keyboard shortcut against enabled menu entries.
+    pub fn match_shortcut(menus: &[Menu], input: &UiInput) -> Option<MenuAction> {
+        if input.pressed_keys.is_empty() {
+            return None;
+        }
+        for menu in menus {
+            if let Some(action) = match_entries_shortcut(&menu.entries, input) {
+                return Some(action);
+            }
+        }
+        None
     }
 
     /// Apply the raw UI actions for this frame and return what the host should do.
@@ -462,6 +717,7 @@ impl MenuBar {
         let overlay = ctx.tree.overlay_root(viewport);
         let trigger = MenuNodeKey::trigger_key(&open_menu.id);
         let branch = state.submenu_branch().to_vec();
+        let focused_key = state.keyboard_focused_key(&self.menus);
         ctx.with_parent(overlay, |ctx| {
             let dismiss = MenuNodeKey::dismiss_key();
             register(dismiss, MenuNodeKey::Dismiss);
@@ -484,6 +740,7 @@ impl MenuBar {
                 &open_menu.entries,
                 trigger,
                 false,
+                focused_key,
             ));
 
             let mut entries: &[MenuEntry] = &open_menu.entries;
@@ -507,6 +764,7 @@ impl MenuBar {
                     child_entries,
                     row_key,
                     true,
+                    focused_key,
                 ));
                 entries = child_entries;
             }
@@ -583,6 +841,151 @@ fn resolve_branch(tree: &crate::tree::UiTree, menu_id: &str, entries: &[MenuEntr
     branch
 }
 
+/// Two corners of the submenu panel's edge facing `from`.
+fn submenu_near_edge(rect: crate::style::Rect, from: Vec2) -> Option<(Vec2, Vec2)> {
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return None;
+    }
+    if from.x <= rect.x {
+        Some((
+            Vec2::new(rect.x, rect.y),
+            Vec2::new(rect.x, rect.y + rect.h),
+        ))
+    } else if from.x >= rect.x + rect.w {
+        Some((
+            Vec2::new(rect.x + rect.w, rect.y),
+            Vec2::new(rect.x + rect.w, rect.y + rect.h),
+        ))
+    } else if from.y <= rect.y {
+        Some((
+            Vec2::new(rect.x, rect.y),
+            Vec2::new(rect.x + rect.w, rect.y),
+        ))
+    } else if from.y >= rect.y + rect.h {
+        Some((
+            Vec2::new(rect.x, rect.y + rect.h),
+            Vec2::new(rect.x + rect.w, rect.y + rect.h),
+        ))
+    } else {
+        None
+    }
+}
+
+fn cross2d(o: Vec2, a: Vec2, b: Vec2) -> f32 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+/// Inclusive point-in-triangle test, invariant to vertex winding.
+fn point_in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let area2 = cross2d(a, b, c).abs();
+    if area2 <= 1e-4 {
+        return p.distance_squared(a) <= 1e-4;
+    }
+    let d1 = cross2d(p, a, b);
+    let d2 = cross2d(p, b, c);
+    let d3 = cross2d(p, c, a);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+fn match_entries_shortcut(entries: &[MenuEntry], input: &UiInput) -> Option<MenuAction> {
+    for entry in entries {
+        match entry {
+            MenuEntry::Item {
+                command,
+                shortcut,
+                enabled: true,
+                ..
+            } if !shortcut.is_empty() && shortcut_matches(shortcut, input) => {
+                return Some(MenuAction::Command(command.clone()));
+            }
+            MenuEntry::Submenu {
+                entries: children, ..
+            } => {
+                if let Some(action) = match_entries_shortcut(children, input) {
+                    return Some(action);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn shortcut_matches(shortcut: &str, input: &UiInput) -> bool {
+    let mut want_ctrl = false;
+    let mut want_shift = false;
+    let mut want_alt = false;
+    let mut want_key: Option<UiKey> = None;
+
+    for part in shortcut.split('+') {
+        let token = part.trim();
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => want_ctrl = true,
+            "shift" => want_shift = true,
+            "alt" => want_alt = true,
+            "del" | "delete" => want_key = Some(UiKey::Delete),
+            "esc" | "escape" => want_key = Some(UiKey::Escape),
+            "enter" | "return" => want_key = Some(UiKey::Enter),
+            "space" => want_key = Some(UiKey::Space),
+            "tab" => want_key = Some(UiKey::Tab),
+            s if s.chars().count() == 1 => {
+                if let Some(ch) = s.chars().next() {
+                    want_key = Some(UiKey::Char(ch));
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    let Some(key) = want_key else {
+        return false;
+    };
+    input.ctrl_held == want_ctrl
+        && input.shift_held == want_shift
+        && input.alt_held == want_alt
+        && input.pressed_keys.contains(&key)
+}
+
+fn adjacent_menu_id(menus: &[Menu], current_id: &str, delta: isize) -> Option<String> {
+    if menus.is_empty() {
+        return None;
+    }
+    let idx = menus.iter().position(|m| m.id == current_id)? as isize;
+    let len = menus.len() as isize;
+    let next = (idx + delta).rem_euclid(len) as usize;
+    menus.get(next).map(|m| m.id.clone())
+}
+
+fn next_selectable_index(
+    entries: &[MenuEntry],
+    current: Option<usize>,
+    delta: isize,
+) -> Option<usize> {
+    let len = entries.len();
+    if len == 0 {
+        return None;
+    }
+    let start = match current {
+        Some(i) => i as isize,
+        None if delta >= 0 => -1,
+        None => 0,
+    };
+    for step in 1..=len {
+        let candidate = (start + delta * step as isize).rem_euclid(len as isize) as usize;
+        let selectable = match &entries[candidate] {
+            MenuEntry::Separator => false,
+            MenuEntry::Item { enabled, .. } | MenuEntry::Checkbox { enabled, .. } => *enabled,
+            MenuEntry::Submenu { .. } => true,
+        };
+        if selectable {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// A menu bar trigger: looks like a toolbar label until hovered or opened.
 fn trigger_button(theme: &Theme, menu: &Menu, open: bool) -> ElementBox {
     let key = MenuNodeKey::trigger_key(&menu.id);
@@ -630,6 +1033,7 @@ fn dropdown(
     entries: &[MenuEntry],
     trigger: NodeKey,
     nested: bool,
+    focused_key: Option<NodeKey>,
 ) -> ElementBox {
     let mut panel = ElementBox::default()
         .key(("menu", "dropdown", menu_id))
@@ -660,12 +1064,18 @@ fn dropdown(
     };
 
     for entry in entries {
-        panel = panel.child(entry_row(theme, icons, menu_id, entry));
+        panel = panel.child(entry_row(theme, icons, menu_id, entry, focused_key));
     }
     panel
 }
 
-fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -> ElementBox {
+fn entry_row(
+    theme: &Theme,
+    icons: &IconSet,
+    menu_id: &str,
+    entry: &MenuEntry,
+    focused_key: Option<NodeKey>,
+) -> ElementBox {
     match entry {
         MenuEntry::Separator => ElementBox::default()
             .height(Length::Px(1.0))
@@ -685,7 +1095,8 @@ fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -
                     command: command.clone(),
                 },
             );
-            let mut row = item_row(theme, key, text_label, *enabled)
+            let kb_focused = focused_key == Some(key);
+            let mut row = item_row(theme, key, text_label, *enabled, kb_focused)
                 .justify(Justify::SpaceBetween)
                 .child(text(
                     if *enabled { theme.text } else { theme.muted },
@@ -721,7 +1132,8 @@ fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -
             } else {
                 ElementBox::default().size(Length::Px(13.0), Length::Px(13.0))
             };
-            item_row(theme, key, text_label, *enabled)
+            let kb_focused = focused_key == Some(key);
+            item_row(theme, key, text_label, *enabled, kb_focused)
                 .gap(8.0)
                 .child(indicator)
                 .child(text(text_color, theme.font_size, text_label))
@@ -739,6 +1151,11 @@ fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -
                 },
             );
             let _ = entries;
+            let bg = if focused_key == Some(key) {
+                theme.menu_hover
+            } else {
+                Color::TRANSPARENT
+            };
             ElementBox::default()
                 .key(key)
                 .height(Length::Px(theme.menu_item_height))
@@ -746,7 +1163,7 @@ fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -
                 .radius(theme.menu_item_radius)
                 .align(Align::Center)
                 .gap(8.0)
-                .bg(Color::TRANSPARENT)
+                .bg(bg)
                 .hover_bg(theme.menu_hover)
                 .hoverable()
                 .child(text(theme.text, theme.font_size, text_label))
@@ -760,7 +1177,18 @@ fn entry_row(theme: &Theme, icons: &IconSet, menu_id: &str, entry: &MenuEntry) -
     }
 }
 
-fn item_row(theme: &Theme, key: NodeKey, _label: &str, enabled: bool) -> ElementBox {
+fn item_row(
+    theme: &Theme,
+    key: NodeKey,
+    _label: &str,
+    enabled: bool,
+    kb_focused: bool,
+) -> ElementBox {
+    let base_bg = if kb_focused {
+        theme.menu_hover
+    } else {
+        Color::TRANSPARENT
+    };
     let row = ElementBox::default()
         .key(key)
         .height(Length::Px(theme.menu_item_height))
@@ -769,7 +1197,7 @@ fn item_row(theme: &Theme, key: NodeKey, _label: &str, enabled: bool) -> Element
         .align(Align::Center)
         .gap(theme.menu_item_gap);
     if enabled {
-        row.bg(Color::TRANSPARENT)
+        row.bg(base_bg)
             .hover_bg(theme.menu_hover)
             .pressed_bg(theme.menu_active)
             .clickable()
