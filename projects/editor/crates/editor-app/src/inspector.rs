@@ -36,6 +36,7 @@ use crate::widgets::collapsible_section;
 
 /// Render all reflected components of an entity from `prism_editor_api::schema::Schema`.
 pub fn build_inspector_ui(
+    theme: &Theme,
     schema: &Schema,
     entity_id: u32,
     components: &BTreeMap<String, Value>,
@@ -52,7 +53,9 @@ pub fn build_inspector_ui(
             children.push(render_field_row(entity_id, comp_name, field, &val));
         }
         let sec_key = format!("section:{entity_id}:{comp_name}");
-        root = root.child(collapsible_section(&sec_key, short_name, true, children));
+        root = root.child(collapsible_section(
+            theme, &sec_key, short_name, true, children,
+        ));
     }
     root
 }

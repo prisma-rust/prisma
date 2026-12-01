@@ -4,7 +4,9 @@ use prism_ui::prelude::*;
 
 use crate::commands::{DocCommand, EditorCommand};
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
-use crate::widgets::{entity_row, panel_shell, search_bar};
+use crate::widgets::{
+    compact_button, entity_row, panel_toolbar_row, search_bar, themed_panel_shell,
+};
 
 pub struct HierarchyPanel;
 
@@ -35,20 +37,16 @@ impl EditorPanel for HierarchyPanel {
             .map(|(id, _, _, _, name)| (*id, name.clone()))
             .collect();
 
-        let mut action_row = row()
-            .gap(6.0)
-            .height(Length::Px(26.0))
-            .align(Align::Center)
-            .child(button("hierarchy:add", "+ New").height(Length::Px(22.0)))
-            .child(button("hierarchy:dup", "Dup").height(Length::Px(22.0)))
-            .child(button("hierarchy:del", "Del").height(Length::Px(22.0)));
+        let mut action_row = panel_toolbar_row()
+            .child(compact_button("hierarchy:add", "+ New"))
+            .child(compact_button("hierarchy:dup", "Dup"))
+            .child(compact_button("hierarchy:del", "Del"));
         if !query.is_empty() {
-            action_row = action_row
-                .child(button("hierarchy:clear_search", "Clear").height(Length::Px(22.0)));
+            action_row = action_row.child(compact_button("hierarchy:clear_search", "Clear"));
         }
 
         ui.mount(
-            panel_shell("HIERARCHY", 8.0, 6.0)
+            themed_panel_shell(ctx.theme, "HIERARCHY")
                 .child(action_row)
                 .child(search_bar("hierarchy:search", query, "Filter..."))
                 .child(tree_view(

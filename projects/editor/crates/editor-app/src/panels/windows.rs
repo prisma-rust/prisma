@@ -12,7 +12,9 @@ use crate::panels::profiler::{build_profiler_body, handle_profiler_action, Profi
 use crate::panels::PanelRegistry;
 use crate::project::toolchain::{ExternalToolsConfig, ToolProbe};
 use crate::state::EditorSession;
-use crate::widgets::{info_row, themed_panel_shell as panel_shell};
+use crate::widgets::{
+    compact_button, compact_toggle, info_row, panel_toolbar_row, themed_panel_shell as panel_shell,
+};
 
 /// Tool windows that are not contributed by the panel registry.
 pub const TOOL_WINDOWS: &[(&str, &str)] = &[
@@ -311,20 +313,19 @@ fn build_console(theme: &Theme, i18n: &EditorI18n, session: &EditorSession) -> E
 
     panel_shell(theme, i18n.t("window.console"))
         .child(
-            row()
-                .gap(6.0)
-                .child(button("console:clear", "Clear"))
-                .child(toggle_button(
+            panel_toolbar_row()
+                .child(compact_button("console:clear", "Clear"))
+                .child(compact_toggle(
                     "console:info",
                     format!("Info ({info_count})"),
                     session.console_show_info,
                 ))
-                .child(toggle_button(
+                .child(compact_toggle(
                     "console:warn",
                     format!("Warn ({warn_count})"),
                     session.console_show_warn,
                 ))
-                .child(toggle_button(
+                .child(compact_toggle(
                     "console:error",
                     format!("Error ({error_count})"),
                     session.console_show_error,

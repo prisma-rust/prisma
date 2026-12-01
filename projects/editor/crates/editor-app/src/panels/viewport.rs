@@ -5,6 +5,7 @@ use prism_ui::prelude::*;
 use crate::commands::EditorCommand;
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
 use crate::state::GizmoMode;
+use crate::widgets::{compact_toggle, panel_toolbar_row};
 
 pub struct ViewportPanel;
 
@@ -28,63 +29,58 @@ impl EditorPanel for ViewportPanel {
     fn view(&self, ctx: &PanelViewCtx, ui: &mut UiContext) {
         let gizmo = ctx.session.gizmo_mode;
         let state_badge = if ctx.session.playing {
-            label("PLAYING")
+            prism_ui::elements::text(ctx.theme.accent, ctx.theme.font_size_small, "PLAYING")
         } else {
-            muted_label("EDIT")
+            prism_ui::elements::text(ctx.theme.muted, ctx.theme.font_size_small, "EDIT")
         };
         let res_label = format!(
             "{}x{}",
             ctx.viewport_size.x.max(0.0) as u32,
             ctx.viewport_size.y.max(0.0) as u32
         );
-        let hud = row()
-            .width(Length::Percent(100.0))
-            .height(Length::Px(26.0))
+        let hud = panel_toolbar_row()
             .padding(Edges::symmetric(8.0, 2.0))
-            .gap(6.0)
-            .align(Align::Center)
-            .bg(ctx.theme.panel)
+            .bg(ctx.theme.panel_alt)
             .child(
-                toggle_button(
+                compact_toggle(
                     "viewport:gizmo_move",
                     "W: Move",
                     gizmo == GizmoMode::Translate,
                 )
-                .height(Length::Px(20.0))
                 .tooltip("Move tool (W)"),
             )
             .child(
-                toggle_button(
+                compact_toggle(
                     "viewport:gizmo_rotate",
                     "E: Rotate",
                     gizmo == GizmoMode::Rotate,
                 )
-                .height(Length::Px(20.0))
                 .tooltip("Rotate tool (E)"),
             )
             .child(
-                toggle_button(
+                compact_toggle(
                     "viewport:gizmo_scale",
                     "R: Scale",
                     gizmo == GizmoMode::Scale,
                 )
-                .height(Length::Px(20.0))
                 .tooltip("Scale tool (R)"),
             )
             .child(divider(true))
             .child(
-                toggle_button("viewport:grid", "Grid", ctx.session.show_grid)
-                    .height(Length::Px(20.0))
+                compact_toggle("viewport:grid", "Grid", ctx.session.show_grid)
                     .tooltip("Toggle viewport grid (G)"),
             )
             .child(
-                toggle_button("viewport:gizmos", "Gizmos", ctx.session.show_gizmos)
-                    .height(Length::Px(20.0))
+                compact_toggle("viewport:gizmos", "Gizmos", ctx.session.show_gizmos)
                     .tooltip("Toggle scene gizmos"),
             )
             .child(spacer())
             .child(state_badge)
-            .child(muted_label(res_label));
+            .child(prism_ui::elements::text(
+                ctx.theme.muted,
+                ctx.theme.font_size_small,
+                res_label,
+            ));
 
         ui.mount(
             col()

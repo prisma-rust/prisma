@@ -4,7 +4,7 @@ use prism_ui::prelude::*;
 
 use crate::commands::EditorCommand;
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
-use crate::widgets::{panel_shell, search_bar};
+use crate::widgets::{compact_button, panel_toolbar_row, search_bar, themed_panel_shell};
 
 /// Whether `path` is a source/shader file that should open in the external IDE on click.
 pub fn is_code_asset(path: &str) -> bool {
@@ -44,28 +44,22 @@ impl EditorPanel for AssetsPanel {
         let shown = filtered.len();
         let list_height = (ctx.viewport_size.y - 360.0).max(120.0);
 
-        let mut filter_row = row()
-            .width(Length::Percent(100.0))
-            .gap(6.0)
-            .align(Align::Center)
-            .child(
-                search_bar(
-                    "assets:search",
-                    &ctx.session.asset_search_query,
-                    "Filter assets...",
-                )
-                .width(Length::Grow(1.0)),
-            );
+        let mut filter_row = panel_toolbar_row().child(
+            search_bar(
+                "assets:search",
+                &ctx.session.asset_search_query,
+                "Filter assets...",
+            )
+            .width(Length::Grow(1.0)),
+        );
         if !ctx.session.asset_search_query.is_empty() {
             filter_row = filter_row.child(
-                button("assets:clear_search", "Clear")
-                    .height(Length::Px(22.0))
-                    .tooltip("Clear asset filter"),
+                compact_button("assets:clear_search", "Clear").tooltip("Clear asset filter"),
             );
         }
 
         ui.mount(
-            panel_shell("ASSETS", 8.0, 4.0)
+            themed_panel_shell(ctx.theme, "ASSETS")
                 .child(filter_row)
                 .child(muted_label(format!("{shown}/{total} assets")))
                 .child(virtual_list(

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::commands::{DocCommand, EditorCommand};
 use crate::inspector::{build_inspector_ui, field_node_key, FieldEdit};
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
-use crate::widgets::panel_shell;
+use crate::widgets::themed_panel_shell;
 
 pub struct InspectorPanel;
 
@@ -41,7 +41,12 @@ impl EditorPanel for InspectorPanel {
                                     .width(Length::Grow(1.0)),
                             ),
                     )
-                    .child(build_inspector_ui(&ctx.doc.schema, ent.id, &ent.components)),
+                    .child(build_inspector_ui(
+                        ctx.theme,
+                        &ctx.doc.schema,
+                        ent.id,
+                        &ent.components,
+                    )),
             ),
             None => (
                 "INSPECTOR".to_string(),
@@ -49,7 +54,7 @@ impl EditorPanel for InspectorPanel {
             ),
         };
 
-        ui.mount(panel_shell(title, 10.0, 8.0).child(body));
+        ui.mount(themed_panel_shell(ctx.theme, title).child(body));
     }
 
     fn handle_action(

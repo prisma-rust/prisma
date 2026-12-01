@@ -14,7 +14,7 @@ use crate::i18n::EditorI18n;
 use crate::panel_key;
 use crate::panels::{EditorPanel, PanelViewCtx};
 use crate::state::{EditorDocument, EditorSession};
-use crate::widgets::panel_shell;
+use crate::widgets::themed_panel_shell;
 
 pub struct ExamplePanel;
 
@@ -29,7 +29,7 @@ impl EditorPanel for ExamplePanel {
 
     fn view(&self, ctx: &PanelViewCtx, ui: &mut UiContext) {
         ui.mount(
-            panel_shell("EXAMPLE", 8.0, 6.0)
+            themed_panel_shell(ctx.theme, "EXAMPLE")
                 .child(label(format!("Entities: {}", ctx.doc.entities.len())))
                 .child(button(panel_key!(self.id(), "add_entity"), "Create Entity")),
         );

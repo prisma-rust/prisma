@@ -7,18 +7,8 @@ use prism_ui::prelude::*;
 use crate::commands::EditorCommand;
 use crate::state::GizmoMode;
 
-/// Standard panel container with surface background, padding, and muted uppercase header.
-pub fn panel_shell(header: impl Into<String>, pad: f32, gap: f32) -> ElementBox {
-    col()
-        .size(Length::Percent(100.0), Length::Percent(100.0))
-        .pad(pad)
-        .gap(gap)
-        .bg(UiPalette::SURFACE_1)
-        .child(muted_label(header))
-}
-
-/// Themed panel container with standard padding, gap, and muted header.
-pub fn themed_panel_shell(theme: &Theme, title: &str) -> ElementBox {
+/// Unified themed panel container with standard padding, gap, header, and divider.
+pub fn themed_panel_shell(theme: &Theme, title: impl Into<String>) -> ElementBox {
     col()
         .size(Length::Percent(100.0), Length::Percent(100.0))
         .pad(10.0)
@@ -29,6 +19,30 @@ pub fn themed_panel_shell(theme: &Theme, title: &str) -> ElementBox {
             theme.font_size_small,
             title,
         ))
+        .child(divider(false))
+}
+
+/// Standard compact horizontal action/filter bar shared across panels.
+pub fn panel_toolbar_row() -> ElementBox {
+    row()
+        .width(Length::Percent(100.0))
+        .height(Length::Px(26.0))
+        .gap(6.0)
+        .align(Align::Center)
+}
+
+/// Standard compact button for panel toolbars and quick actions.
+pub fn compact_button(key: impl IntoNodeKey, text_label: impl Into<String>) -> ElementBox {
+    button(key, text_label).height(Length::Px(22.0))
+}
+
+/// Standard compact toggle button for panel toolbars and viewport HUDs.
+pub fn compact_toggle(
+    key: impl IntoNodeKey,
+    text_label: impl Into<String>,
+    active: bool,
+) -> ElementBox {
+    toggle_button(key, text_label, active).height(Length::Px(22.0))
 }
 
 /// Standard key-value row styled with [`Theme`] tokens for tool and diagnostic panels.
@@ -52,13 +66,13 @@ pub fn info_row(theme: &Theme, label_text: &str, value_text: &str) -> ElementBox
         ))
 }
 
-/// Standard filter/search text input used across Hierarchy, Assets, and Console panels.
+/// Standard filter/search text input used across Hierarchy, Assets, and Profiler panels.
 pub fn search_bar(
     key: impl IntoNodeKey,
     query: impl Into<String>,
     placeholder: impl Into<String>,
 ) -> ElementBox {
-    text_field(key, query, placeholder)
+    text_field(key, query, placeholder).height(Length::Px(24.0))
 }
 
 /// Standard selectable row for an entity in the scene hierarchy.
@@ -66,8 +80,9 @@ pub fn entity_row(id: u32, name: impl Into<String>, selected: bool) -> ElementBo
     toggle_button(("entity", id), name, selected)
 }
 
-/// Collapsible section card with a toggleable header and surface border.
+/// Collapsible section card with a toggleable header and themed surface border.
 pub fn collapsible_section(
+    theme: &Theme,
     key: impl IntoNodeKey,
     title: impl Into<String>,
     expanded: bool,
@@ -77,8 +92,8 @@ pub fn collapsible_section(
     let mut section = col()
         .pad(8.0)
         .gap(6.0)
-        .bg(UiPalette::SURFACE_2)
-        .border(1.0, UiPalette::BORDER)
+        .bg(theme.panel_alt)
+        .border(1.0, theme.border)
         .radius(4.0)
         .child(toggle_button(
             key,
@@ -495,6 +510,7 @@ mod tests {
         {
             let mut ui = UiContext::new(&mut tree);
             ui.mount(collapsible_section(
+                &Theme::dark(),
                 "sec:test",
                 "Transform",
                 false,
