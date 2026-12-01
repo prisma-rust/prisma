@@ -133,7 +133,7 @@ impl PackageHeader {
     }
 
     /// Deserialize from bytes (must be at least `SERIALIZED_SIZE`).
-    fn from_bytes(bytes: &[u8]) -> Result<Self, PackageError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PackageError> {
         if bytes.len() < Self::SERIALIZED_SIZE as usize {
             return Err(PackageError::Truncated(format!(
                 "header too small: {} < {}",
