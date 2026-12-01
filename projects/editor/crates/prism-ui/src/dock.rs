@@ -149,6 +149,14 @@ impl DockNode {
         }
     }
 
+    fn contains_area(&self, id: DockAreaId) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Area(area) => area.id == id,
+            Self::Split(split) => split.first.contains_area(id) || split.second.contains_area(id),
+        }
+    }
+
     fn first_area_id(&self) -> Option<DockAreaId> {
         match self {
             Self::Empty => None,
@@ -693,9 +701,24 @@ impl WindowLayout {
                     DockNode::Area(a) => Some(a.id),
                     _ => None,
                 };
+                let lights_rect = Rect::new(rect.x + 8.0, rect.y + 4.0, 62.0, 24.0);
                 let title_rect = Rect::new(rect.x, rect.y, rect.w, FLOATING_TITLE_HEIGHT);
-                if title_rect.contains(input.pointer_pos) {
-                    if let Some(tab) = self
+                if title_rect.contains(input.pointer_pos)
+                    && !lights_rect.contains(input.pointer_pos)
+                {
+                    let single_window = match &win.root {
+                        DockNode::Area(a) if a.windows.len() == 1 => Some(a.windows[0].clone()),
+                        _ => None,
+                    };
+                    if let Some(window_id) = single_window {
+                        self.focus_window(&window_id);
+                        self.dock_drag = Some(DockDragState {
+                            container_id: cid,
+                            window_id,
+                            grab_offset: input.pointer_pos - Vec2::new(rect.x, rect.y),
+                            hovered_target: None,
+                        });
+                    } else if let Some(tab) = self
                         .cached_tabs
                         .iter()
                         .find(|t| {
@@ -850,23 +873,44 @@ impl WindowLayout {
         self.mount_node(ctx, theme, &root_node, workspace, false, draw_content);
 
         let floating = self.floating.clone();
+        let active_dock_drag = self
+            .dock_drag
+            .as_ref()
+            .map(|d| (d.container_id, d.hovered_target.is_some()));
         ctx.with_parent(overlay_root, |ctx| {
             for win in &floating {
+                let is_docking = active_dock_drag.is_some_and(|(id, _)| id == win.id);
+                let has_target = active_dock_drag.is_some_and(|(id, hit)| id == win.id && hit);
+                let (border_w, border_color) = if has_target {
+                    (1.5, theme.accent)
+                } else if is_docking {
+                    (1.0, theme.accent.with_alpha(0.55))
+                } else {
+                    (1.0, theme.border)
+                };
                 let mut container = col()
                     .absolute(win.rect.x, win.rect.y)
                     .size(Length::Px(win.rect.w), Length::Px(win.rect.h))
                     .radius(8.0)
-                    .border(1.0, theme.border);
+                    .border(border_w, border_color);
                 if win.glass {
                     let sigma = win.blur_sigma.unwrap_or(theme.glass_blur_sigma);
-                    let tint = win
-                        .tint_alpha
-                        .map_or(theme.glass_tint, |a| theme.glass_tint.with_alpha(a));
+                    let base_alpha = win.tint_alpha.unwrap_or(theme.glass_tint.a);
+                    let tint = theme.glass_tint.with_alpha(if has_target {
+                        base_alpha * 0.82
+                    } else {
+                        base_alpha
+                    });
                     container = container
                         .bg(tint)
                         .material(Material::frosted_glass(sigma).with_radius(8.0));
                 } else {
-                    container = container.bg(theme.panel_raised);
+                    let bg = if has_target {
+                        theme.panel_raised.with_alpha(0.85)
+                    } else {
+                        theme.panel_raised
+                    };
+                    container = container.bg(bg);
                 }
                 let cid = ctx.mount(container);
                 ctx.with_parent(cid, |ctx| {
@@ -1107,90 +1151,104 @@ impl WindowLayout {
                                 .height(Length::Px(FLOATING_TITLE_HEIGHT))
                                 .padding(Edges::symmetric(12.0, 0.0))
                                 .align(Align::Center)
-                                .justify(Justify::SpaceBetween)
-                                .child(macos_traffic_lights(
-                                    &self.icons,
-                                    close_key,
-                                    None,
-                                    None,
-                                    show_glyphs,
-                                )),
+                                .child(
+                                    row()
+                                        .width(Length::Px(60.0))
+                                        .align(Align::Center)
+                                        .justify(Justify::Start)
+                                        .child(macos_traffic_lights(
+                                            &self.icons,
+                                            close_key,
+                                            None,
+                                            None,
+                                            show_glyphs,
+                                        )),
+                                ),
                         );
                         ctx.with_parent(titlebar, |ctx| {
-                            if area.windows.len() <= 1 {
-                                let title = active_win
-                                    .as_ref()
-                                    .and_then(|w| self.windows.get(w))
-                                    .map_or_else(
-                                        || active_win.as_ref().map_or("", |w| w.as_str()),
-                                        |m| m.title.as_str(),
-                                    );
-                                if let Some(w) = &active_win {
-                                    self.cached_tabs.push(CachedTabHit {
-                                        area_id: area.id,
-                                        window_id: w.clone(),
-                                        rect: Rect::new(
-                                            rect.x + 70.0,
-                                            rect.y,
-                                            (rect.w - 140.0).max(0.0),
-                                            FLOATING_TITLE_HEIGHT,
-                                        ),
-                                    });
-                                }
-                                ctx.mount(text(theme.text_strong, theme.font_size, title));
-                            } else {
-                                let pills = ctx.mount(
-                                    row()
-                                        .gap(4.0)
-                                        .align(Align::Center)
-                                        .padding(Edges::symmetric(3.0, 2.0))
-                                        .radius(6.0)
-                                        .bg(theme.chrome.with_alpha(0.6)),
-                                );
-                                let mut tab_x = rect.x + rect.w * 0.25;
-                                ctx.with_parent(pills, |ctx| {
-                                    for (idx, win_id) in area.windows.iter().enumerate() {
-                                        let is_active = idx == area.active_tab;
-                                        let title = self
-                                            .windows
-                                            .get(win_id)
-                                            .map_or(win_id.as_str(), |m| m.title.as_str());
-                                        let tab_w = (title.len() as f32 * 7.0 + 18.0).max(52.0);
+                            let center_slot = ctx.mount(
+                                row()
+                                    .width(Length::Grow(1.0))
+                                    .height(Length::Percent(100.0))
+                                    .align(Align::Center)
+                                    .justify(Justify::Center),
+                            );
+                            ctx.with_parent(center_slot, |ctx| {
+                                if area.windows.len() <= 1 {
+                                    let title = active_win
+                                        .as_ref()
+                                        .and_then(|w| self.windows.get(w))
+                                        .map_or_else(
+                                            || active_win.as_ref().map_or("", |w| w.as_str()),
+                                            |m| m.title.as_str(),
+                                        );
+                                    if let Some(w) = &active_win {
                                         self.cached_tabs.push(CachedTabHit {
                                             area_id: area.id,
-                                            window_id: win_id.clone(),
+                                            window_id: w.clone(),
                                             rect: Rect::new(
-                                                tab_x,
-                                                rect.y + 4.0,
-                                                tab_w,
-                                                FLOATING_TITLE_HEIGHT - 8.0,
+                                                rect.x + 70.0,
+                                                rect.y,
+                                                (rect.w - 140.0).max(0.0),
+                                                FLOATING_TITLE_HEIGHT,
                                             ),
                                         });
-                                        tab_x += tab_w + 4.0;
-                                        let bg = if is_active {
-                                            theme.panel_raised
-                                        } else {
-                                            Color::TRANSPARENT
-                                        };
-                                        let fg = if is_active {
-                                            theme.text_strong
-                                        } else {
-                                            theme.muted
-                                        };
-                                        ctx.mount(
-                                            row()
-                                                .key(DockNodeKey::tab(area.id, win_id))
-                                                .padding(Edges::symmetric(8.0, 2.0))
-                                                .radius(4.0)
-                                                .align(Align::Center)
-                                                .bg(bg)
-                                                .child(text(fg, theme.font_size_small, title)),
-                                        );
                                     }
-                                });
-                            }
+                                    ctx.mount(text(theme.text_strong, theme.font_size, title));
+                                } else {
+                                    let pills = ctx.mount(
+                                        row()
+                                            .gap(4.0)
+                                            .align(Align::Center)
+                                            .padding(Edges::symmetric(3.0, 2.0))
+                                            .radius(6.0)
+                                            .bg(theme.chrome.with_alpha(0.6)),
+                                    );
+                                    let mut tab_x = rect.x + rect.w * 0.25;
+                                    ctx.with_parent(pills, |ctx| {
+                                        for (idx, win_id) in area.windows.iter().enumerate() {
+                                            let is_active = idx == area.active_tab;
+                                            let title = self
+                                                .windows
+                                                .get(win_id)
+                                                .map_or(win_id.as_str(), |m| m.title.as_str());
+                                            let tab_w = (title.len() as f32 * 7.0 + 18.0).max(52.0);
+                                            self.cached_tabs.push(CachedTabHit {
+                                                area_id: area.id,
+                                                window_id: win_id.clone(),
+                                                rect: Rect::new(
+                                                    tab_x,
+                                                    rect.y + 4.0,
+                                                    tab_w,
+                                                    FLOATING_TITLE_HEIGHT - 8.0,
+                                                ),
+                                            });
+                                            tab_x += tab_w + 4.0;
+                                            let bg = if is_active {
+                                                theme.panel_raised
+                                            } else {
+                                                Color::TRANSPARENT
+                                            };
+                                            let fg = if is_active {
+                                                theme.text_strong
+                                            } else {
+                                                theme.muted
+                                            };
+                                            ctx.mount(
+                                                row()
+                                                    .key(DockNodeKey::tab(area.id, win_id))
+                                                    .padding(Edges::symmetric(8.0, 2.0))
+                                                    .radius(4.0)
+                                                    .align(Align::Center)
+                                                    .bg(bg)
+                                                    .child(text(fg, theme.font_size_small, title)),
+                                            );
+                                        }
+                                    });
+                                }
+                            });
                             ctx.mount(
-                                ElementBox::default().size(Length::Px(52.0), Length::Px(1.0)),
+                                ElementBox::default().size(Length::Px(60.0), Length::Px(1.0)),
                             );
                         });
                         ctx.mount(hairline(theme.border_subtle.with_alpha(0.45)));
@@ -1385,7 +1443,11 @@ impl WindowLayout {
             .and_then(|c| c.root.first_area_id());
 
         for area in &self.cached_areas {
-            if area.floating || Some(area.id) == dragged_area || !area.rect.contains(pointer) {
+            if area.floating
+                || Some(area.id) == dragged_area
+                || !self.main_root.contains_area(area.id)
+                || !area.rect.contains(pointer)
+            {
                 continue;
             }
             let r = area.rect;
@@ -1774,5 +1836,90 @@ mod tests {
             };
             assert_eq!(active, Some(win_id));
         }
+    }
+
+    #[test]
+    fn floating_title_is_centered_and_drag_activates_docking() {
+        let mut layout = WindowLayout::new();
+        layout.register_window(EditorWindowMeta::new("scene", "Scene"));
+        layout.register_window(EditorWindowMeta::new("console", "Console"));
+        let main_area = layout.alloc_area_id();
+        layout.main_root = DockNode::Area(DockArea::new(main_area, vec!["scene".into()]));
+        layout.show_floating(
+            &"console".into(),
+            Rect::new(100.0, 80.0, 320.0, 240.0),
+            true,
+        );
+
+        let mut tree = UiTree::new();
+        let theme = Theme::dark();
+        let workspace = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        tree.begin_frame();
+        {
+            let mut ctx = UiContext::new(&mut tree);
+            let root = ctx.mount(col().size(Length::Px(1000.0), Length::Px(600.0)));
+            let overlay = ctx.tree.overlay_root(Vec2::new(1000.0, 600.0));
+            ctx.with_parent(root, |ctx| {
+                layout.mount(ctx, overlay, &theme, workspace, &mut |_, _| {});
+            });
+        }
+        tree.compute_layout(Vec2::new(1000.0, 600.0));
+
+        let mut draw_list = crate::draw::UiDrawList::default();
+        tree.build_draw_list(&mut draw_list);
+        let title_rect = draw_list
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                crate::draw::UiDrawCommand::Text { content, rect, .. } if content == "Console" => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("floating Console title rendered");
+        let title_center = title_rect.x + title_rect.w * 0.5;
+        assert!(
+            (title_center - 260.0).abs() < 2.0,
+            "expected floating title centered at 260.0, got {title_center} (rect={title_rect:?})",
+        );
+
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(400.0, 96.0),
+                primary_just_pressed: true,
+                primary_down: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(layout.dock_drag.is_some());
+
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(500.0, 300.0),
+                primary_down: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(layout
+            .dock_drag
+            .as_ref()
+            .and_then(|d| d.hovered_target)
+            .is_some());
+
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(500.0, 300.0),
+                primary_just_released: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(layout.floating.is_empty());
+        assert!(layout.main_root.contains_window(&"console".into()));
     }
 }
