@@ -803,6 +803,33 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     world.insert_resource(state);
 }
 
+fn sync_frame_debugger(debugger: &mut FrameDebuggerState, shared: &prism_app::RenderShared) {
+    if debugger.capture_requested {
+        shared.request_graph_report();
+        debugger.capture_requested = false;
+    }
+    if let Some(report) = shared.read_graph_report() {
+        let is_newer = debugger
+            .report
+            .as_ref()
+            .is_none_or(|prev| report.frame != prev.frame);
+        if is_newer {
+            let count = report.draw_calls.len();
+            debugger.report = Some(report);
+            if !debugger.draw_range_enabled {
+                debugger.draw_range_end = count;
+            }
+        }
+    }
+    if debugger.dirty_debug_control {
+        shared.set_render_debug_control(debugger.debug_control.clone());
+        debugger.dirty_debug_control = false;
+    }
+    if let Some((dir, target_frame)) = debugger.pending_pass_dump.take() {
+        shared.request_pass_dump(dir, target_frame, None);
+    }
+}
+
 struct EditorFrameHook;
 
 impl prism_app::FrameHook for EditorFrameHook {
@@ -822,31 +849,7 @@ impl prism_app::FrameHook for EditorFrameHook {
                 let spans = prism_engine::util::timing::drain_live_spans();
                 state.profiler.push_trace_spans(spans);
             }
-            if state.frame_debugger.capture_requested {
-                shared.request_graph_report();
-                state.frame_debugger.capture_requested = false;
-            }
-            if let Some(report) = shared.read_graph_report() {
-                let is_newer = state
-                    .frame_debugger
-                    .report
-                    .as_ref()
-                    .is_none_or(|prev| report.frame != prev.frame);
-                if is_newer {
-                    let count = report.draw_calls.len();
-                    state.frame_debugger.report = Some(report);
-                    if !state.frame_debugger.draw_range_enabled {
-                        state.frame_debugger.draw_range_end = count;
-                    }
-                }
-            }
-            if state.frame_debugger.dirty_debug_control {
-                shared.set_render_debug_control(state.frame_debugger.debug_control.clone());
-                state.frame_debugger.dirty_debug_control = false;
-            }
-            if let Some((dir, target_frame)) = state.frame_debugger.pending_pass_dump.take() {
-                shared.request_pass_dump(dir, target_frame, None);
-            }
+            sync_frame_debugger(&mut state.frame_debugger, shared);
             paused = state.simulation_paused;
             step_pending = std::mem::take(&mut state.step_frames_pending);
         }

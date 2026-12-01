@@ -17,6 +17,41 @@ pub fn panel_shell(header: impl Into<String>, pad: f32, gap: f32) -> ElementBox 
         .child(muted_label(header))
 }
 
+/// Themed panel container with standard padding, gap, and muted header.
+pub fn themed_panel_shell(theme: &Theme, title: &str) -> ElementBox {
+    col()
+        .size(Length::Percent(100.0), Length::Percent(100.0))
+        .pad(10.0)
+        .gap(8.0)
+        .bg(theme.panel)
+        .child(prism_ui::elements::text(
+            theme.muted,
+            theme.font_size_small,
+            title,
+        ))
+}
+
+/// Standard key-value row styled with [`Theme`] tokens for tool and diagnostic panels.
+pub fn info_row(theme: &Theme, label_text: &str, value_text: &str) -> ElementBox {
+    row()
+        .width(Length::Percent(100.0))
+        .padding(Edges::symmetric(8.0, 4.0))
+        .radius(4.0)
+        .bg(theme.panel_alt)
+        .justify(Justify::SpaceBetween)
+        .align(Align::Center)
+        .child(prism_ui::elements::text(
+            theme.text_soft,
+            theme.font_size_small,
+            label_text,
+        ))
+        .child(prism_ui::elements::text(
+            theme.text,
+            theme.font_size_small,
+            value_text,
+        ))
+}
+
 /// Standard filter/search text input used across Hierarchy, Assets, and Console panels.
 pub fn search_bar(
     key: impl IntoNodeKey,

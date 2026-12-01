@@ -9,6 +9,7 @@ use prism_ui::elements::text;
 use prism_ui::prelude::*;
 
 use crate::commands::EditorCommand;
+use crate::widgets::{info_row, themed_panel_shell};
 
 /// Active sub-view inside the Frame Debugger window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,18 +152,6 @@ pub const MATERIAL_OVERRIDE_CHOICES: &[Option<MaterialOverride>] = &[
     Some(MaterialOverride::AmbientOcclusion),
 ];
 
-fn info_row(theme: &Theme, label_text: &str, value_text: &str) -> ElementBox {
-    row()
-        .width(Length::Percent(100.0))
-        .padding(Edges::symmetric(8.0, 4.0))
-        .radius(4.0)
-        .bg(theme.panel_alt)
-        .justify(Justify::SpaceBetween)
-        .align(Align::Center)
-        .child(text(theme.text_soft, theme.font_size_small, label_text))
-        .child(text(theme.text, theme.font_size_small, value_text))
-}
-
 /// Build the Frame Debugger window body using existing widget templates and theme tokens.
 pub fn build_frame_debugger_body(
     theme: &Theme,
@@ -192,12 +181,7 @@ pub fn build_frame_debugger_body(
         format!("Range All ({draw_count})")
     };
 
-    let mut root = col()
-        .size(Length::Percent(100.0), Length::Percent(100.0))
-        .pad(10.0)
-        .gap(8.0)
-        .bg(theme.panel)
-        .child(text(theme.muted, theme.font_size_small, title))
+    let mut root = themed_panel_shell(theme, title)
         .child(
             row()
                 .width(Length::Percent(100.0))
@@ -517,6 +501,40 @@ fn build_resources_tab(theme: &Theme, report: &RenderGraphReport) -> ElementBox 
     list
 }
 
+const STATIC_FDB_ACTIONS: &[(&str, EditorCommand)] = &[
+    ("fdb:capture", EditorCommand::CaptureFrameDebugger),
+    ("fdb:pause_sim", EditorCommand::ToggleProjectPause),
+    ("fdb:step_sim", EditorCommand::StepProjectFrame),
+    ("fdb:pass_dump", EditorCommand::TriggerPassDump),
+    ("fdb:reset", EditorCommand::ResetDebuggerOverrides),
+    (
+        "fdb:draw_range_toggle",
+        EditorCommand::ToggleDebuggerDrawRange,
+    ),
+    ("fdb:step_prev", EditorCommand::StepDebuggerDrawCall(-1)),
+    ("fdb:step_next", EditorCommand::StepDebuggerDrawCall(1)),
+    (
+        "fdb:freeze_temporal",
+        EditorCommand::ToggleDebuggerFreezeTemporal,
+    ),
+    (
+        "fdb:pessimistic_barrier",
+        EditorCommand::ToggleDebuggerPessimisticBarrier,
+    ),
+    (
+        "fdb:tab_draws",
+        EditorCommand::SetFrameDebuggerTab(FrameDebuggerTab::DrawCalls),
+    ),
+    (
+        "fdb:tab_passes",
+        EditorCommand::SetFrameDebuggerTab(FrameDebuggerTab::Passes),
+    ),
+    (
+        "fdb:tab_resources",
+        EditorCommand::SetFrameDebuggerTab(FrameDebuggerTab::Resources),
+    ),
+];
+
 /// Translate Frame Debugger UI actions into [`EditorCommand`]s.
 pub fn handle_frame_debugger_action(
     action: &UiAction,
@@ -526,61 +544,11 @@ pub fn handle_frame_debugger_action(
     let UiAction::Clicked(key) = action else {
         return false;
     };
-    if *key == "fdb:capture".into_node_key() {
-        cmds.push(EditorCommand::CaptureFrameDebugger);
-        return true;
-    }
-    if *key == "fdb:pause_sim".into_node_key() {
-        cmds.push(EditorCommand::ToggleProjectPause);
-        return true;
-    }
-    if *key == "fdb:step_sim".into_node_key() {
-        cmds.push(EditorCommand::StepProjectFrame);
-        return true;
-    }
-    if *key == "fdb:pass_dump".into_node_key() {
-        cmds.push(EditorCommand::TriggerPassDump);
-        return true;
-    }
-    if *key == "fdb:reset".into_node_key() {
-        cmds.push(EditorCommand::ResetDebuggerOverrides);
-        return true;
-    }
-    if *key == "fdb:draw_range_toggle".into_node_key() {
-        cmds.push(EditorCommand::ToggleDebuggerDrawRange);
-        return true;
-    }
-    if *key == "fdb:step_prev".into_node_key() {
-        cmds.push(EditorCommand::StepDebuggerDrawCall(-1));
-        return true;
-    }
-    if *key == "fdb:step_next".into_node_key() {
-        cmds.push(EditorCommand::StepDebuggerDrawCall(1));
-        return true;
-    }
-    if *key == "fdb:freeze_temporal".into_node_key() {
-        cmds.push(EditorCommand::ToggleDebuggerFreezeTemporal);
-        return true;
-    }
-    if *key == "fdb:pessimistic_barrier".into_node_key() {
-        cmds.push(EditorCommand::ToggleDebuggerPessimisticBarrier);
-        return true;
-    }
-    if *key == "fdb:tab_draws".into_node_key() {
-        cmds.push(EditorCommand::SetFrameDebuggerTab(
-            FrameDebuggerTab::DrawCalls,
-        ));
-        return true;
-    }
-    if *key == "fdb:tab_passes".into_node_key() {
-        cmds.push(EditorCommand::SetFrameDebuggerTab(FrameDebuggerTab::Passes));
-        return true;
-    }
-    if *key == "fdb:tab_resources".into_node_key() {
-        cmds.push(EditorCommand::SetFrameDebuggerTab(
-            FrameDebuggerTab::Resources,
-        ));
-        return true;
+    for (id, cmd) in STATIC_FDB_ACTIONS {
+        if *key == (*id).into_node_key() {
+            cmds.push(cmd.clone());
+            return true;
+        }
     }
     for (idx, &mode) in MATERIAL_OVERRIDE_CHOICES.iter().enumerate() {
         if *key == ("fdb:mat_override", idx as u64).into_node_key() {

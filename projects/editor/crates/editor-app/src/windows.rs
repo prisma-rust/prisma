@@ -11,6 +11,7 @@ use crate::i18n::EditorI18n;
 use crate::panels::PanelRegistry;
 use crate::profiler::{build_profiler_body, handle_profiler_action, ProfilerState};
 use crate::toolchain::{ExternalToolsConfig, ToolProbe};
+use crate::widgets::{info_row, themed_panel_shell as panel_shell};
 
 /// Tool windows that are not contributed by the panel registry.
 pub const TOOL_WINDOWS: &[(&str, &str)] = &[
@@ -250,27 +251,6 @@ pub fn handle_tool_window_action(
         }
         _ => false,
     }
-}
-
-fn panel_shell(theme: &Theme, title: &str) -> ElementBox {
-    col()
-        .size(Length::Percent(100.0), Length::Percent(100.0))
-        .pad(10.0)
-        .gap(8.0)
-        .bg(theme.panel)
-        .child(text(theme.muted, theme.font_size_small, title))
-}
-
-fn info_row(theme: &Theme, label_text: &str, value_text: &str) -> ElementBox {
-    row()
-        .width(Length::Percent(100.0))
-        .padding(Edges::symmetric(8.0, 4.0))
-        .radius(4.0)
-        .bg(theme.panel_alt)
-        .justify(Justify::SpaceBetween)
-        .align(Align::Center)
-        .child(text(theme.text_soft, theme.font_size_small, label_text))
-        .child(text(theme.text, theme.font_size_small, value_text))
 }
 
 fn build_console(theme: &Theme, i18n: &EditorI18n) -> ElementBox {

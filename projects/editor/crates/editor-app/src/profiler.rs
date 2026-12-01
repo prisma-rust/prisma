@@ -10,7 +10,7 @@ use prism_ui::elements::text;
 use prism_ui::prelude::*;
 
 use crate::commands::EditorCommand;
-use crate::widgets::search_bar;
+use crate::widgets::{info_row, search_bar, themed_panel_shell};
 
 const MAX_HISTORY_FRAMES: usize = 120;
 const MAX_DEEPTRACE_SPANS: usize = 4096;
@@ -154,18 +154,6 @@ fn push_bounded(buf: &mut VecDeque<f32>, val: f32, cap: usize) {
     buf.push_back(val);
 }
 
-fn info_row(theme: &Theme, label_text: &str, value_text: &str) -> ElementBox {
-    row()
-        .width(Length::Percent(100.0))
-        .padding(Edges::symmetric(8.0, 4.0))
-        .radius(4.0)
-        .bg(theme.panel_alt)
-        .justify(Justify::SpaceBetween)
-        .align(Align::Center)
-        .child(text(theme.text_soft, theme.font_size_small, label_text))
-        .child(text(theme.text, theme.font_size_small, value_text))
-}
-
 /// Build the Profiler window body using existing widget templates and theme tokens.
 pub fn build_profiler_body(
     theme: &Theme,
@@ -173,12 +161,7 @@ pub fn build_profiler_body(
     state: &ProfilerState,
     simulation_paused: bool,
 ) -> ElementBox {
-    let mut root = col()
-        .size(Length::Percent(100.0), Length::Percent(100.0))
-        .pad(10.0)
-        .gap(8.0)
-        .bg(theme.panel)
-        .child(text(theme.muted, theme.font_size_small, title))
+    let mut root = themed_panel_shell(theme, title)
         .child(
             row()
                 .width(Length::Percent(100.0))
@@ -421,6 +404,27 @@ fn build_deeptrace_tab(theme: &Theme, state: &ProfilerState) -> ElementBox {
     tab
 }
 
+const STATIC_PROFILER_ACTIONS: &[(&str, EditorCommand)] = &[
+    ("prof:pause_sim", EditorCommand::ToggleProjectPause),
+    ("prof:step_sim", EditorCommand::StepProjectFrame),
+    ("prof:live", EditorCommand::ToggleProfilerLive),
+    (
+        "prof:tab_overview",
+        EditorCommand::SetProfilerTab(ProfilerTab::Overview),
+    ),
+    (
+        "prof:tab_deeptrace",
+        EditorCommand::SetProfilerTab(ProfilerTab::DeepTrace),
+    ),
+    ("prof:dt_toggle", EditorCommand::ToggleDeepTrace),
+    ("prof:dt_clear", EditorCommand::ClearDeepTrace),
+    ("prof:dt_export", EditorCommand::ExportDeepTrace),
+    (
+        "prof:dt_frame_latest",
+        EditorCommand::SelectDeepTraceFrame(None),
+    ),
+];
+
 /// Translate Profiler UI actions into [`EditorCommand`]s.
 pub fn handle_profiler_action(
     action: &UiAction,
@@ -436,41 +440,11 @@ pub fn handle_profiler_action(
             false
         }
         UiAction::Clicked(key) => {
-            if *key == "prof:pause_sim".into_node_key() {
-                cmds.push(EditorCommand::ToggleProjectPause);
-                return true;
-            }
-            if *key == "prof:step_sim".into_node_key() {
-                cmds.push(EditorCommand::StepProjectFrame);
-                return true;
-            }
-            if *key == "prof:live".into_node_key() {
-                cmds.push(EditorCommand::ToggleProfilerLive);
-                return true;
-            }
-            if *key == "prof:tab_overview".into_node_key() {
-                cmds.push(EditorCommand::SetProfilerTab(ProfilerTab::Overview));
-                return true;
-            }
-            if *key == "prof:tab_deeptrace".into_node_key() {
-                cmds.push(EditorCommand::SetProfilerTab(ProfilerTab::DeepTrace));
-                return true;
-            }
-            if *key == "prof:dt_toggle".into_node_key() {
-                cmds.push(EditorCommand::ToggleDeepTrace);
-                return true;
-            }
-            if *key == "prof:dt_clear".into_node_key() {
-                cmds.push(EditorCommand::ClearDeepTrace);
-                return true;
-            }
-            if *key == "prof:dt_export".into_node_key() {
-                cmds.push(EditorCommand::ExportDeepTrace);
-                return true;
-            }
-            if *key == "prof:dt_frame_latest".into_node_key() {
-                cmds.push(EditorCommand::SelectDeepTraceFrame(None));
-                return true;
+            for (id, cmd) in STATIC_PROFILER_ACTIONS {
+                if *key == (*id).into_node_key() {
+                    cmds.push(cmd.clone());
+                    return true;
+                }
             }
             for frame in state.available_frames().into_iter().take(5) {
                 if *key == ("prof:dt_frame", frame).into_node_key() {
