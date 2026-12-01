@@ -729,6 +729,19 @@ fn build_overview_tab(theme: &Theme, state: &ProfilerState) -> ElementBox {
     body.child(build_selected_frame_detail(theme, state))
 }
 
+fn chart_legend_chip(theme: &Theme, color: Color, name: &str) -> ElementBox {
+    row()
+        .gap(4.0)
+        .align(Align::Center)
+        .child(
+            ElementBox::default()
+                .size(Length::Px(8.0), Length::Px(8.0))
+                .radius(2.0)
+                .bg(color),
+        )
+        .child(text(theme.text_soft, theme.font_size_small, name))
+}
+
 fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool) -> ElementBox {
     let count = state.history.len();
     let max_ms = state
@@ -744,15 +757,35 @@ fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool)
         .fold(33.33_f32, f32::max)
         .max(1.0);
 
-    let plot_h = 92.0_f32;
+    let plot_h = 112.0_f32;
     let budget_60_y = plot_h - ((16.67 / max_ms) * plot_h).clamp(2.0, plot_h - 2.0);
     let budget_30_y = plot_h - ((33.33 / max_ms) * plot_h).clamp(2.0, plot_h - 2.0);
+
+    let (primary_col, secondary_col, primary_name, secondary_name) = if editor_only {
+        (
+            Color::rgb(0.22, 0.75, 0.97),
+            Color::rgb(0.65, 0.55, 0.98),
+            "Editor Tick",
+            "UI Build",
+        )
+    } else {
+        (
+            Color::rgb(0.28, 0.85, 0.48),
+            Color::rgb(0.96, 0.62, 0.08),
+            "CPU",
+            "GPU",
+        )
+    };
+    let budget_60_col = Color::rgba(0.28, 0.85, 0.48, 0.42);
+    let budget_30_col = Color::rgba(0.95, 0.36, 0.36, 0.48);
 
     let mut cols_row = row()
         .width(Length::Percent(100.0))
         .height(Length::Px(plot_h))
-        .gap(1.0)
+        .gap(0.0)
         .align(Align::End);
+    let mut primary_pts = Vec::with_capacity(count);
+    let mut secondary_pts = Vec::with_capacity(count);
 
     if count == 0 {
         cols_row = cols_row
@@ -776,20 +809,25 @@ fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool)
             } else {
                 sample.gpu_ms.unwrap_or(0.0)
             };
+            let norm_x = (idx as f32 + 0.5) / (count as f32);
+            let primary_norm_y = (1.0 - (primary_ms / max_ms).clamp(0.0, 1.0)).clamp(0.03, 0.97);
+            let secondary_norm_y =
+                (1.0 - (secondary_ms / max_ms).clamp(0.0, 1.0)).clamp(0.03, 0.97);
+            primary_pts.push(Vec2::new(norm_x, primary_norm_y));
+            secondary_pts.push(Vec2::new(norm_x, secondary_norm_y));
+
             let primary_h = ((primary_ms / max_ms) * (plot_h - 4.0)).clamp(2.0, plot_h - 2.0);
             let secondary_h =
                 ((secondary_ms / max_ms) * (plot_h - 4.0)).clamp(0.0, primary_h.max(2.0));
-            let area_h = (primary_h - secondary_h - 2.0).max(0.0);
+            let area_h = (primary_h - secondary_h).max(0.0);
+            let is_hitch = primary_ms > EDITOR_HITCH_THRESHOLD_MS;
 
-            let line_color = if selected {
-                theme.text_strong
+            let primary_fill = if is_hitch {
+                Color::rgba(0.95, 0.36, 0.36, if selected { 0.40 } else { 0.24 })
             } else {
-                theme.accent
+                primary_col.with_alpha(if selected { 0.32 } else { 0.16 })
             };
-            let primary_fill = theme.accent.with_alpha(if selected { 0.45 } else { 0.24 });
-            let secondary_fill = theme
-                .selection
-                .with_alpha(if selected { 0.85 } else { 0.55 });
+            let secondary_fill = secondary_col.with_alpha(if selected { 0.42 } else { 0.22 });
 
             let mut slot = col()
                 .key(("prof:frame_slot", idx as u64))
@@ -809,14 +847,11 @@ fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool)
                     sample.editor.tick_ms
                 ));
             if selected {
-                slot = slot.bg(theme.selection.with_alpha(0.35));
+                slot = slot
+                    .bg(theme.selection.with_alpha(0.28))
+                    .border(1.0, theme.text_strong.with_alpha(0.85));
             }
-            slot = slot.child(spacer()).child(
-                col()
-                    .width(Length::Percent(100.0))
-                    .height(Length::Px(2.0))
-                    .bg(line_color),
-            );
+            slot = slot.child(spacer());
             if area_h > 0.5 {
                 slot = slot.child(
                     col()
@@ -837,22 +872,63 @@ fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool)
         }
     }
 
-    let legend = if editor_only {
-        format!("Editor Tick (max {max_ms:.1}ms · 60fps @ {budget_60_y:.0}px)")
-    } else {
-        format!("CPU (line) + GPU (fill) · 60fps=16.7ms · 30fps=33.3ms (y={budget_30_y:.0}px)")
-    };
+    let mut plot_box = col()
+        .width(Length::Percent(100.0))
+        .height(Length::Px(plot_h))
+        .radius(4.0)
+        .bg(theme.panel_alt)
+        .border(1.0, theme.border_subtle)
+        .clip()
+        .child(
+            ElementBox::default()
+                .absolute(0.0, budget_60_y)
+                .size(Length::Percent(100.0), Length::Px(1.0))
+                .bg(budget_60_col),
+        )
+        .child(
+            ElementBox::default()
+                .absolute(0.0, budget_30_y)
+                .size(Length::Percent(100.0), Length::Px(1.0))
+                .bg(budget_30_col),
+        )
+        .child(
+            text(budget_60_col, 10.0, "60fps 16.7ms").absolute(6.0, (budget_60_y - 13.0).max(2.0)),
+        )
+        .child(
+            text(budget_30_col, 10.0, "30fps 33.3ms").absolute(6.0, (budget_30_y - 13.0).max(2.0)),
+        )
+        .child(cols_row);
+
+    if count >= 2 {
+        plot_box = plot_box
+            .child(
+                polyline(secondary_pts, secondary_col, 1.5)
+                    .absolute(0.0, 0.0)
+                    .size(Length::Percent(100.0), Length::Percent(100.0)),
+            )
+            .child(
+                polyline(primary_pts, primary_col, 2.0)
+                    .absolute(0.0, 0.0)
+                    .size(Length::Percent(100.0), Length::Percent(100.0)),
+            );
+    }
 
     let mut header = row()
         .width(Length::Percent(100.0))
-        .gap(6.0)
+        .gap(8.0)
         .align(Align::Center)
-        .child(text(theme.muted, theme.font_size_small, legend))
+        .child(chart_legend_chip(theme, primary_col, primary_name))
+        .child(chart_legend_chip(theme, secondary_col, secondary_name))
+        .child(text(
+            theme.muted,
+            theme.font_size_small,
+            format!("max {max_ms:.1}ms"),
+        ))
         .child(spacer())
-        .child(button("prof:frame_prev", "< Prev"))
-        .child(button("prof:frame_next", "Next >"));
+        .child(button("prof:frame_prev", "< Prev").height(Length::Px(22.0)))
+        .child(button("prof:frame_next", "Next >").height(Length::Px(22.0)));
     if state.selected_frame.is_some() {
-        header = header.child(button("prof:frame_live", "Resume Live"));
+        header = header.child(button("prof:frame_live", "Resume Live").height(Length::Px(22.0)));
     }
 
     col()
@@ -863,7 +939,7 @@ fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool)
         .bg(theme.bg)
         .border(1.0, theme.border_subtle)
         .child(header)
-        .child(cols_row)
+        .child(plot_box)
 }
 
 fn build_selected_frame_detail(theme: &Theme, state: &ProfilerState) -> ElementBox {

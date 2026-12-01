@@ -115,6 +115,11 @@ pub enum NodeContent {
         tint: Color,
     },
     Custom(Vec<UiDrawCommand>),
+    Polyline {
+        points: Vec<Vec2>,
+        color: Color,
+        width: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1101,6 +1106,22 @@ impl UiTree {
             NodeContent::Custom(cmds) => {
                 for cmd in cmds {
                     out.push(cmd.clone());
+                }
+            }
+            NodeContent::Polyline {
+                points,
+                color,
+                width,
+            } => {
+                for pair in points.windows(2) {
+                    let a = Vec2::new(rect.x + pair[0].x * rect.w, rect.y + pair[0].y * rect.h);
+                    let b = Vec2::new(rect.x + pair[1].x * rect.w, rect.y + pair[1].y * rect.h);
+                    out.push(UiDrawCommand::Line {
+                        a,
+                        b,
+                        color: *color,
+                        width: *width,
+                    });
                 }
             }
         }

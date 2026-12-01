@@ -917,3 +917,56 @@ fn viewport_hud_assets_filter_and_global_shortcuts_work() {
     editor.apply_commands(cmds);
     assert!(editor.session.asset_search_query.is_empty());
 }
+
+#[test]
+fn profiler_chart_emits_polylines_and_bridge_renders_lines_and_hollow_borders() {
+    let mut editor = EditorUiState::default();
+    editor.apply_menu_actions(vec![MenuAction::Toggled {
+        command: "window.profiler".into(),
+        value: true,
+    }]);
+    for seq in 1..=4_u64 {
+        editor.profiler.push_stats(&prism_app::RenderStats {
+            render_seq: seq,
+            frame_time_ms: 10.0 + seq as f32 * 4.0,
+            fps: 60.0,
+            gpu_timings: Some(prism_app::GpuTimings {
+                supported: true,
+                frame_ms: seq as f32 * 3.0,
+                total_ms: seq as f32 * 3.0,
+                passes: vec![],
+            }),
+            ..Default::default()
+        });
+    }
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    let mut list = UiDrawList::default();
+    editor.tree.build_draw_list(&mut list);
+    assert!(list
+        .commands
+        .iter()
+        .any(|c| matches!(c, UiDrawCommand::Line { .. })));
+
+    let mut line_only = UiDrawList::default();
+    line_only.commands.push(UiDrawCommand::Line {
+        a: Vec2::new(10.0, 20.0),
+        b: Vec2::new(30.0, 40.0),
+        color: Color::rgb(0.28, 0.85, 0.48),
+        width: 2.0,
+    });
+    let line_overlay = bridge::to_ui_overlay_scaled(&line_only, 1.0);
+    assert!(line_overlay.quads.len() > 2);
+
+    let mut hollow = UiDrawList::default();
+    hollow.commands.push(UiDrawCommand::Quad {
+        rect: Rect::new(0.0, 0.0, 100.0, 50.0),
+        color: Color::TRANSPARENT,
+        border_color: Color::rgb(1.0, 0.0, 0.0),
+        border_width: 2.0,
+        radius: 0.0,
+        texture: None,
+        material: None,
+    });
+    let hollow_overlay = bridge::to_ui_overlay_scaled(&hollow, 1.0);
+    assert_eq!(hollow_overlay.quads.len(), 4);
+}

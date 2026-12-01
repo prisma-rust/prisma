@@ -571,6 +571,17 @@ pub fn canvas(commands: Vec<UiDrawCommand>) -> ElementBox {
     }
 }
 
+pub fn polyline(points: Vec<Vec2>, color: Color, width: f32) -> ElementBox {
+    ElementBox {
+        content: NodeContent::Polyline {
+            points,
+            color,
+            width,
+        },
+        ..Default::default()
+    }
+}
+
 fn button_core(key: impl IntoNodeKey, text: impl Into<String>, toggle: Option<bool>) -> ElementBox {
     let active = toggle.unwrap_or(false);
     let base_bg = if active {

@@ -191,26 +191,58 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand, sc
             if *border_width > 0.0 && border_color.a > 0.0 {
                 let inset = *border_width * scale;
                 let outer = scale_rect(rect);
-                let inner = [
-                    outer[0] + inset,
-                    outer[1] + inset,
-                    (outer[2] - inset * 2.0).max(0.0),
-                    (outer[3] - inset * 2.0).max(0.0),
-                ];
-                out.push_quad(UiQuad {
-                    rect: outer,
-                    color: border_color.to_array(),
-                    border_radius: *radius * scale,
-                    texture: None,
-                    backdrop_sigma,
-                });
-                out.push_quad(UiQuad {
-                    rect: inner,
-                    color: color.to_array(),
-                    border_radius: (*radius * scale - inset).max(0.0),
-                    texture,
-                    backdrop_sigma,
-                });
+                if color.a <= 0.001 && texture.is_none() && backdrop_sigma <= 0.0 {
+                    let bc = border_color.to_array();
+                    let w = outer[2];
+                    let h = outer[3];
+                    let t = inset.min(w * 0.5).min(h * 0.5);
+                    if t > 0.0 {
+                        out.push_quad(UiQuad {
+                            rect: [outer[0], outer[1], w, t],
+                            color: bc,
+                            ..Default::default()
+                        });
+                        out.push_quad(UiQuad {
+                            rect: [outer[0], outer[1] + h - t, w, t],
+                            color: bc,
+                            ..Default::default()
+                        });
+                        let side_h = (h - t * 2.0).max(0.0);
+                        if side_h > 0.0 {
+                            out.push_quad(UiQuad {
+                                rect: [outer[0], outer[1] + t, t, side_h],
+                                color: bc,
+                                ..Default::default()
+                            });
+                            out.push_quad(UiQuad {
+                                rect: [outer[0] + w - t, outer[1] + t, t, side_h],
+                                color: bc,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                } else {
+                    let inner = [
+                        outer[0] + inset,
+                        outer[1] + inset,
+                        (outer[2] - inset * 2.0).max(0.0),
+                        (outer[3] - inset * 2.0).max(0.0),
+                    ];
+                    out.push_quad(UiQuad {
+                        rect: outer,
+                        color: border_color.to_array(),
+                        border_radius: *radius * scale,
+                        texture: None,
+                        backdrop_sigma,
+                    });
+                    out.push_quad(UiQuad {
+                        rect: inner,
+                        color: color.to_array(),
+                        border_radius: (*radius * scale - inset).max(0.0),
+                        texture,
+                        backdrop_sigma,
+                    });
+                }
             } else {
                 out.push_quad(UiQuad {
                     rect: scale_rect(rect),
@@ -271,7 +303,65 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand, sc
                 backdrop_sigma: 0.0,
             });
         }
-        UiDrawCommand::Line { .. } | UiDrawCommand::PushClip(_) | UiDrawCommand::PopClip => {}
+        UiDrawCommand::Line { a, b, color, width } => {
+            if color.a > 0.0 && *width > 0.0 {
+                push_line_quads(out, *a, *b, *color, *width, scale);
+            }
+        }
+        UiDrawCommand::PushClip(_) | UiDrawCommand::PopClip => {}
+    }
+}
+
+fn push_line_quads(
+    out: &mut prism_ui_draw::UiOverlayInput,
+    a: glam::Vec2,
+    b: glam::Vec2,
+    color: prism_ui::prelude::Color,
+    width: f32,
+    scale: f32,
+) {
+    let w = (width * scale).max(1.0);
+    let half = w * 0.5;
+    let p0 = a * scale;
+    let p1 = b * scale;
+    let c = color.to_array();
+
+    if (p0.y - p1.y).abs() < 0.05 {
+        let min_x = p0.x.min(p1.x);
+        let len = (p1.x - p0.x).abs().max(w);
+        out.push_quad(UiQuad {
+            rect: [min_x, p0.y - half, len, w],
+            color: c,
+            border_radius: half,
+            ..Default::default()
+        });
+        return;
+    }
+    if (p0.x - p1.x).abs() < 0.05 {
+        let min_y = p0.y.min(p1.y);
+        let len = (p1.y - p0.y).abs().max(w);
+        out.push_quad(UiQuad {
+            rect: [p0.x - half, min_y, w, len],
+            color: c,
+            border_radius: half,
+            ..Default::default()
+        });
+        return;
+    }
+
+    let delta = p1 - p0;
+    let dist = delta.length();
+    let step = (w * 0.45).max(1.25);
+    let steps = (dist / step).ceil().clamp(1.0, 256.0) as usize;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let pt = p0 + delta * t;
+        out.push_quad(UiQuad {
+            rect: [pt.x - half, pt.y - half, w, w],
+            color: c,
+            border_radius: half,
+            ..Default::default()
+        });
     }
 }
 
