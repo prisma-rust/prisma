@@ -45,8 +45,8 @@ pub fn build_menus(
             MenuEntry::submenu(
                 "Saved",
                 vec![
-                    MenuEntry::item("My Layout", "view.layout.saved.mine"),
-                    MenuEntry::item("Manage...", "view.layout.saved.manage"),
+                    MenuEntry::item("My Layout", "view.layout.saved.mine").disabled(),
+                    MenuEntry::item("Manage...", "view.layout.saved.manage").disabled(),
                 ],
             ),
         ],
@@ -113,21 +113,24 @@ pub fn build_menus(
             .item(MenuEntry::submenu(
                 "New",
                 vec![
-                    MenuEntry::item_with_shortcut("Scene", "file.new.scene", "Ctrl+N"),
-                    MenuEntry::item_with_shortcut("Prefab", "file.new.prefab", ""),
+                    MenuEntry::item_with_shortcut("Scene", "file.new.scene", "Ctrl+N").disabled(),
+                    MenuEntry::item_with_shortcut("Prefab", "file.new.prefab", "").disabled(),
                     MenuEntry::separator(),
                     MenuEntry::submenu(
                         "From Template",
                         vec![
-                            MenuEntry::item("Empty 3D", "file.new.template.empty3d"),
-                            MenuEntry::item("Empty 2D", "file.new.template.empty2d"),
+                            MenuEntry::item("Empty 3D", "file.new.template.empty3d").disabled(),
+                            MenuEntry::item("Empty 2D", "file.new.template.empty2d").disabled(),
                             MenuEntry::separator(),
                             MenuEntry::submenu(
                                 "Samples",
                                 vec![
-                                    MenuEntry::item("Spinning Cube", "file.new.sample.cube"),
-                                    MenuEntry::item("Voxel World", "file.new.sample.voxel"),
-                                    MenuEntry::item("Sprite Playground", "file.new.sample.sprites"),
+                                    MenuEntry::item("Spinning Cube", "file.new.sample.cube")
+                                        .disabled(),
+                                    MenuEntry::item("Voxel World", "file.new.sample.voxel")
+                                        .disabled(),
+                                    MenuEntry::item("Sprite Playground", "file.new.sample.sprites")
+                                        .disabled(),
                                 ],
                             ),
                         ],
@@ -137,42 +140,37 @@ pub fn build_menus(
             .item(MenuEntry::submenu(
                 "Open Recent",
                 vec![
-                    MenuEntry::item("scenes/main.scene.json", "file.recent.main"),
-                    MenuEntry::item("scenes/arena.scene.json", "file.recent.arena"),
+                    MenuEntry::item("scenes/main.scene.json", "file.recent.main").disabled(),
+                    MenuEntry::item("scenes/arena.scene.json", "file.recent.arena").disabled(),
                     MenuEntry::separator(),
-                    MenuEntry::item("Clear List", "file.recent.clear"),
+                    MenuEntry::item("Clear List", "file.recent.clear").disabled(),
                 ],
             ))
-            .item(MenuEntry::item_with_shortcut(
-                "Open Scene",
-                "file.open",
-                "Ctrl+O",
-            ))
+            .item(MenuEntry::item_with_shortcut("Open Scene", "file.open", "Ctrl+O").disabled())
             .item(MenuEntry::separator())
-            .item(MenuEntry::item_with_shortcut("Save", "file.save", "Ctrl+S"))
-            .item(MenuEntry::item_with_shortcut(
-                "Save As",
-                "file.save_as",
-                "Ctrl+Shift+S",
-            ))
+            .item(MenuEntry::item_with_shortcut("Save", "file.save", "Ctrl+S").disabled())
+            .item(
+                MenuEntry::item_with_shortcut("Save As", "file.save_as", "Ctrl+Shift+S").disabled(),
+            )
             .item(MenuEntry::separator())
             .item(MenuEntry::submenu(
                 "Build",
                 vec![
-                    MenuEntry::item("Scene Package", "file.build.scene"),
+                    MenuEntry::item("Scene Package", "file.build.scene").disabled(),
                     MenuEntry::item("Player", "file.build.player"),
                     MenuEntry::separator(),
                     MenuEntry::submenu(
                         "Configuration",
                         vec![
-                            MenuEntry::item("Debug", "file.build.config.debug"),
-                            MenuEntry::item("Release", "file.build.config.release"),
+                            MenuEntry::item("Debug", "file.build.config.debug").disabled(),
+                            MenuEntry::item("Release", "file.build.config.release").disabled(),
                             MenuEntry::separator(),
                             MenuEntry::submenu(
                                 "Advanced",
                                 vec![
-                                    MenuEntry::checkbox("Strip Symbols", "file.build.strip", true),
-                                    MenuEntry::checkbox("LTO", "file.build.lto", false),
+                                    MenuEntry::checkbox("Strip Symbols", "file.build.strip", true)
+                                        .disabled(),
+                                    MenuEntry::checkbox("LTO", "file.build.lto", false).disabled(),
                                     MenuEntry::item("Edit Profiles...", "file.build.profiles"),
                                 ],
                             ),
@@ -280,7 +278,7 @@ pub fn build_menus(
             )),
         window_menu,
         Menu::new("help", ctx.i18n.t("menu.help"))
-            .item(MenuEntry::item("Documentation", "help.docs"))
+            .item(MenuEntry::item("Documentation", "help.docs").disabled())
             .item(MenuEntry::item(ctx.i18n.t("menu.about"), "help.about")),
     ]
 }
@@ -298,6 +296,7 @@ pub fn menu_actions_to_commands(actions: Vec<MenuAction>) -> Vec<EditorCommand> 
                 "view.layout.wide" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Wide)),
                 "view.layout.tall" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Tall)),
                 "file.exit" => cmds.push(EditorCommand::RequestExit),
+                "file.build.player" => cmds.push(EditorCommand::BuildProjectBinary),
                 "file.build" | "file.build.profiles" => {
                     cmds.push(EditorCommand::ToggleWindow(WindowId::from(
                         "build_settings",

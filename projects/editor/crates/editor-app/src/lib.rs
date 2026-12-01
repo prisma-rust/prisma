@@ -662,6 +662,7 @@ impl EditorUiState {
             let _layout = prism_engine::util::timing::span("editor::ui_layout");
             self.tree.compute_layout(viewport_size);
         }
+        self.window_layout.sync_tab_rects(&self.tree);
         let ui_layout_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
         let input_start = std::time::Instant::now();
         let actions = {

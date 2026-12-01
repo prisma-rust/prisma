@@ -420,3 +420,36 @@ fn debug_stats_toolbar_toggle_and_standalone_window_work() {
     editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
     assert!(!editor.draw_list.commands.is_empty());
 }
+
+#[test]
+fn every_enabled_menu_entry_is_wired() {
+    fn collect_enabled_commands(entries: &[MenuEntry], out: &mut Vec<String>) {
+        for entry in entries {
+            match entry {
+                MenuEntry::Item {
+                    command, enabled, ..
+                }
+                | MenuEntry::Checkbox {
+                    command, enabled, ..
+                } if *enabled => out.push(command.clone()),
+                MenuEntry::Submenu { entries, .. } => collect_enabled_commands(entries, out),
+                _ => {}
+            }
+        }
+    }
+
+    let editor = EditorUiState::default();
+    let mut enabled_cmds = Vec::new();
+    for menu in editor.menus() {
+        collect_enabled_commands(&menu.entries, &mut enabled_cmds);
+    }
+    assert!(!enabled_cmds.is_empty());
+    for cmd in enabled_cmds {
+        let translated =
+            crate::menus::menu_actions_to_commands(vec![MenuAction::Command(cmd.clone())]);
+        assert!(
+            !translated.is_empty(),
+            "enabled menu command '{cmd}' is not wired in menu_actions_to_commands"
+        );
+    }
+}

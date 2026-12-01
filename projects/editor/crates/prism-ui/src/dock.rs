@@ -537,6 +537,18 @@ impl WindowLayout {
         self.open_context_menu.is_some()
     }
 
+    /// Synchronize cached tab hit rectangles with the exact laid-out [`UiTree`] rects.
+    ///
+    /// Call this after `UiTree::compute_layout` and before [`Self::step_input`] so
+    /// stacked tab hit-testing matches the rendered capsules pixel-for-pixel.
+    pub fn sync_tab_rects(&mut self, tree: &crate::tree::UiTree) {
+        for hit in &mut self.cached_tabs {
+            if let Some(rect) = tree.rect_of(DockNodeKey::tab(hit.area_id, &hit.window_id)) {
+                hit.rect = rect;
+            }
+        }
+    }
+
     /// Process pointer input and [`UiAction`]s for splitters, tabs, floating
     /// windows, tear-off, and 5-zone dock targeting.
     pub fn step_input(&mut self, workspace: Rect, input: &UiInput, actions: &[UiAction]) {
@@ -669,12 +681,19 @@ impl WindowLayout {
                     handled = true;
                     break;
                 }
+                let win_area_id = match &win.root {
+                    DockNode::Area(a) => Some(a.id),
+                    _ => None,
+                };
                 let title_rect = Rect::new(rect.x, rect.y, rect.w, FLOATING_TITLE_HEIGHT);
                 if title_rect.contains(input.pointer_pos) {
                     if let Some(tab) = self
                         .cached_tabs
                         .iter()
-                        .find(|t| t.rect.contains(input.pointer_pos))
+                        .find(|t| {
+                            win_area_id.is_none_or(|id| t.area_id == id)
+                                && t.rect.contains(input.pointer_pos)
+                        })
                         .cloned()
                     {
                         self.focus_window(&tab.window_id);
@@ -1617,8 +1636,11 @@ mod tests {
         tree.begin_frame();
         {
             let mut ctx = UiContext::new(&mut tree);
+            let root = ctx.mount(col().size(Length::Px(1000.0), Length::Px(600.0)));
             let overlay = ctx.tree.overlay_root(Vec2::new(1000.0, 600.0));
-            layout.mount(&mut ctx, overlay, &theme, workspace, &mut |_, _| {});
+            ctx.with_parent(root, |ctx| {
+                layout.mount(ctx, overlay, &theme, workspace, &mut |_, _| {});
+            });
         }
         tree.compute_layout(Vec2::new(1000.0, 600.0));
 
@@ -1650,8 +1672,11 @@ mod tests {
         tree.begin_frame();
         {
             let mut ctx = UiContext::new(&mut tree);
+            let root = ctx.mount(col().size(Length::Px(1000.0), Length::Px(600.0)));
             let overlay = ctx.tree.overlay_root(Vec2::new(1000.0, 600.0));
-            layout.mount(&mut ctx, overlay, &theme, workspace, &mut |_, _| {});
+            ctx.with_parent(root, |ctx| {
+                layout.mount(ctx, overlay, &theme, workspace, &mut |_, _| {});
+            });
         }
 
         let splitter_x = layout.cached_splits[0].hit_rect.x + 3.0;
@@ -1673,5 +1698,55 @@ mod tests {
             layout.desired_cursor(Vec2::new(400.0, 300.0)),
             CursorHint::ResizeNwSe
         );
+    }
+
+    #[test]
+    fn stacked_tab_hit_rects_match_laid_out_capsules() {
+        let mut layout = WindowLayout::new();
+        layout.register_window(EditorWindowMeta::new("scene", "场景视口"));
+        layout.register_window(EditorWindowMeta::new("profiler", "性能分析"));
+        layout.register_window(EditorWindowMeta::new("frame_debugger", "Frame Debugger"));
+        let area_id = layout.alloc_area_id();
+        layout.main_root = DockNode::Area(DockArea::new(
+            area_id,
+            vec!["scene".into(), "profiler".into(), "frame_debugger".into()],
+        ));
+
+        let mut tree = UiTree::new();
+        let theme = Theme::dark();
+        let workspace = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        tree.begin_frame();
+        {
+            let mut ctx = UiContext::new(&mut tree);
+            let root = ctx.mount(col().size(Length::Px(1000.0), Length::Px(600.0)));
+            let overlay = ctx.tree.overlay_root(Vec2::new(1000.0, 600.0));
+            ctx.with_parent(root, |ctx| {
+                layout.mount(ctx, overlay, &theme, workspace, &mut |_, _| {});
+            });
+        }
+        tree.compute_layout(Vec2::new(1000.0, 600.0));
+        layout.sync_tab_rects(&tree);
+
+        for win_id in ["profiler", "frame_debugger", "scene"] {
+            let capsule_rect = tree
+                .rect_of(DockNodeKey::tab(area_id, &WindowId::from(win_id)))
+                .expect("tab capsule rect exists");
+            let center = Vec2::new(
+                capsule_rect.x + capsule_rect.w * 0.5,
+                capsule_rect.y + capsule_rect.h * 0.5,
+            );
+            let input = UiInput {
+                pointer_pos: center,
+                primary_just_pressed: true,
+                primary_down: true,
+                ..Default::default()
+            };
+            layout.step_input(workspace, &input, &[]);
+            let active = match &layout.main_root {
+                DockNode::Area(a) => a.active_window().map(WindowId::as_str),
+                _ => None,
+            };
+            assert_eq!(active, Some(win_id));
+        }
     }
 }

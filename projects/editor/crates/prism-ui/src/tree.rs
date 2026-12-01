@@ -331,6 +331,12 @@ impl UiTree {
         self.nodes.len()
     }
 
+    /// Return the laid-out [`Rect`] of the node identified by `key`, if present.
+    pub fn rect_of(&self, key: NodeKey) -> Option<Rect> {
+        let id = self.key_to_id.get(&key).copied()?;
+        self.nodes.get(id).map(|n| n.computed_rect)
+    }
+
     /// Clear node storage for the new frame while preserving cross-frame interaction/scroll/text/tween state.
     pub fn begin_frame(&mut self) {
         for (id, scroll) in &self.scrollables {
