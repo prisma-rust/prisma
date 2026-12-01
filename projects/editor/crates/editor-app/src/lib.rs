@@ -92,6 +92,10 @@ pub struct EditorUiState {
     pub frame_debugger: FrameDebuggerState,
     /// Self-profiling timings of the most recent `build_and_step` execution.
     last_build_timings: EditorFrameTimings,
+    /// Cached scaled overlay packet to avoid re-translating `draw_list` on idle frames.
+    cached_overlay: Option<(f32, prism_ui_draw::UiOverlayInput)>,
+    /// Elapsed session timestamp of the last hot-reload directory poll.
+    last_hot_reload_poll_sec: f64,
 }
 
 std::thread_local! {
@@ -151,6 +155,8 @@ impl Default for EditorUiState {
             profiler: ProfilerState::default(),
             frame_debugger: FrameDebuggerState::default(),
             last_build_timings: EditorFrameTimings::default(),
+            cached_overlay: None,
+            last_hot_reload_poll_sec: 0.0,
         }
     }
 }
@@ -230,6 +236,19 @@ impl EditorUiState {
                     }
                 }
                 EditorCommand::SetSearchQuery(query) => self.session.search_query = query,
+                EditorCommand::SetAssetSearchQuery(query) => {
+                    self.session.asset_search_query = query;
+                }
+                EditorCommand::ConsoleClear => self.session.console_logs.clear(),
+                EditorCommand::ConsoleToggleInfo => {
+                    self.session.console_show_info = !self.session.console_show_info;
+                }
+                EditorCommand::ConsoleToggleWarn => {
+                    self.session.console_show_warn = !self.session.console_show_warn;
+                }
+                EditorCommand::ConsoleToggleError => {
+                    self.session.console_show_error = !self.session.console_show_error;
+                }
                 EditorCommand::SetGizmoMode(mode) => self.session.gizmo_mode = mode,
                 EditorCommand::SetPlaying(playing) => self.session.playing = playing,
                 EditorCommand::TogglePlay => self.session.playing = !self.session.playing,
@@ -654,6 +673,7 @@ impl EditorUiState {
                 };
                 let tool_ctx = ToolWindowCtx {
                     settings: Some(&settings_ctx),
+                    session: &self.session,
                     profiler: &self.profiler,
                     frame_debugger: &self.frame_debugger,
                     simulation_paused: self.simulation_paused,
@@ -834,8 +854,10 @@ fn frame_input_signature(screen: Vec2, input: &UiInput, state: &EditorUiState) -
     if state.window_layout.is_window_open(&"profiler".into())
         || state.window_layout.is_window_open(&"debug_stats".into())
     {
-        state.profiler.latest_stats.render_seq.hash(&mut h);
-        state.profiler.deeptrace_spans.len().hash(&mut h);
+        (state.profiler.latest_stats.render_seq / 6).hash(&mut h);
+        state.profiler.selected_frame.hash(&mut h);
+        (state.profiler.tab as u8).hash(&mut h);
+        (state.profiler.deeptrace_spans.len() / 16).hash(&mut h);
     } else if state.session.show_toolbar_stats {
         (state.profiler.latest_stats.render_seq / 15).hash(&mut h);
     }
@@ -856,6 +878,14 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     let mut state = world.remove_resource::<EditorUiState>().unwrap_or_default();
     sync_uploaded_icons(world, &mut state);
     state.session.elapsed_time += dt as f64;
+    if (state.toolchain.hot_reload_code
+        || state.toolchain.hot_reload_assets
+        || state.toolchain.hot_reload_shaders)
+        && state.session.elapsed_time - state.last_hot_reload_poll_sec >= 1.0
+    {
+        state.last_hot_reload_poll_sec = state.session.elapsed_time;
+        state.poll_hot_reload();
+    }
     let ui_scale = bridge::resolve_ui_scale(world, state.session.ui_scale_override);
     let screen = bridge::screen_size_scaled(world, ui_scale);
     let input = bridge::read_engine_input_scaled(world, state.session.elapsed_time, ui_scale);
@@ -867,9 +897,20 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     if !can_skip {
         state.build_and_step(screen, &input, dt);
         state.last_frame_sig = Some(sig);
+        state.cached_overlay = None;
     }
     let submit_start = std::time::Instant::now();
-    bridge::submit_draw_list_scaled(world, &state.draw_list, ui_scale);
+    let needs_overlay_rebuild = state
+        .cached_overlay
+        .as_ref()
+        .is_none_or(|(cached_scale, _)| (*cached_scale - ui_scale).abs() > 1e-4);
+    if needs_overlay_rebuild {
+        let packet = bridge::to_ui_overlay_scaled(&state.draw_list, ui_scale);
+        state.cached_overlay = Some((ui_scale, packet));
+    }
+    if let Some((_, ref packet)) = state.cached_overlay {
+        bridge::submit_overlay_packet(world, packet);
+    }
     let bridge_submit_ms = submit_start.elapsed().as_secs_f32() * 1000.0;
     bridge::submit_cursor(world, state.desired_cursor);
     world.insert_resource(prism_engine::ui::HostUiActive(

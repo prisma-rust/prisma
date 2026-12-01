@@ -179,6 +179,7 @@ impl EditorDocument {
 /// Ephemeral editor session state (not persisted as part of the scene document).
 pub struct EditorSession {
     pub search_query: String,
+    pub asset_search_query: String,
     pub gizmo_mode: GizmoMode,
     pub playing: bool,
     pub elapsed_time: f64,
@@ -186,12 +187,17 @@ pub struct EditorSession {
     pub show_gizmos: bool,
     pub show_toolbar_stats: bool,
     pub ui_scale_override: Option<f32>,
+    pub console_show_info: bool,
+    pub console_show_warn: bool,
+    pub console_show_error: bool,
+    pub console_logs: Vec<(u8, String)>,
 }
 
 impl Default for EditorSession {
     fn default() -> Self {
         Self {
             search_query: String::new(),
+            asset_search_query: String::new(),
             gizmo_mode: GizmoMode::Translate,
             playing: false,
             elapsed_time: 0.0,
@@ -199,6 +205,13 @@ impl Default for EditorSession {
             show_gizmos: true,
             show_toolbar_stats: true,
             ui_scale_override: None,
+            console_show_info: true,
+            console_show_warn: true,
+            console_show_error: true,
+            console_logs: vec![
+                (0, "Editor initialized".to_string()),
+                (0, "Ready".to_string()),
+            ],
         }
     }
 }

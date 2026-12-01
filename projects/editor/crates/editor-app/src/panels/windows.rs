@@ -11,6 +11,7 @@ use crate::panels::frame_debugger::{
 use crate::panels::profiler::{build_profiler_body, handle_profiler_action, ProfilerState};
 use crate::panels::PanelRegistry;
 use crate::project::toolchain::{ExternalToolsConfig, ToolProbe};
+use crate::state::EditorSession;
 use crate::widgets::{info_row, themed_panel_shell as panel_shell};
 
 /// Tool windows that are not contributed by the panel registry.
@@ -133,6 +134,7 @@ pub struct ProjectSettingsCtx<'a> {
 /// Read-only context passed to secondary tool windows.
 pub struct ToolWindowCtx<'a> {
     pub settings: Option<&'a ProjectSettingsCtx<'a>>,
+    pub session: &'a EditorSession,
     pub profiler: &'a ProfilerState,
     pub frame_debugger: &'a FrameDebuggerState,
     pub simulation_paused: bool,
@@ -147,7 +149,7 @@ pub fn build_tool_window(
     ctx: &ToolWindowCtx<'_>,
 ) -> Option<ElementBox> {
     match window_id {
-        "console" => Some(build_console(theme, i18n)),
+        "console" => Some(build_console(theme, i18n, ctx.session)),
         "game" => Some(build_game(theme, i18n)),
         "profiler" => Some(build_profiler_body(
             theme,
@@ -258,37 +260,77 @@ pub fn handle_tool_window_action(
                 cmds.push(EditorCommand::OpenWindow(WindowId::from("frame_debugger")));
                 return true;
             }
+            if *key == "console:clear".into_node_key() {
+                cmds.push(EditorCommand::ConsoleClear);
+                return true;
+            }
+            if *key == "console:info".into_node_key() {
+                cmds.push(EditorCommand::ConsoleToggleInfo);
+                return true;
+            }
+            if *key == "console:warn".into_node_key() {
+                cmds.push(EditorCommand::ConsoleToggleWarn);
+                return true;
+            }
+            if *key == "console:error".into_node_key() {
+                cmds.push(EditorCommand::ConsoleToggleError);
+                return true;
+            }
             false
         }
         _ => false,
     }
 }
 
-fn build_console(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
+fn build_console(theme: &Theme, i18n: &EditorI18n, session: &EditorSession) -> ElementBox {
+    let info_count = session.console_logs.iter().filter(|(l, _)| *l == 0).count();
+    let warn_count = session.console_logs.iter().filter(|(l, _)| *l == 1).count();
+    let error_count = session.console_logs.iter().filter(|(l, _)| *l == 2).count();
+
+    let mut list = col()
+        .width(Length::Percent(100.0))
+        .grow(1.0)
+        .gap(4.0)
+        .scrollable(true, false, glam::Vec2::new(0.0, 220.0));
+    for (level, msg) in &session.console_logs {
+        let show = match *level {
+            0 => session.console_show_info,
+            1 => session.console_show_warn,
+            _ => session.console_show_error,
+        };
+        if !show {
+            continue;
+        }
+        let tag = match *level {
+            0 => "Info",
+            1 => "Warn",
+            _ => "Error",
+        };
+        list = list.child(info_row(theme, tag, msg));
+    }
+
     panel_shell(theme, i18n.t("window.console"))
         .child(
             row()
                 .gap(6.0)
                 .child(button("console:clear", "Clear"))
-                .child(toggle_button("console:info", "Info (2)", true))
-                .child(toggle_button("console:warn", "Warn (1)", true))
-                .child(toggle_button("console:error", "Error (0)", true)),
+                .child(toggle_button(
+                    "console:info",
+                    format!("Info ({info_count})"),
+                    session.console_show_info,
+                ))
+                .child(toggle_button(
+                    "console:warn",
+                    format!("Warn ({warn_count})"),
+                    session.console_show_warn,
+                ))
+                .child(toggle_button(
+                    "console:error",
+                    format!("Error ({error_count})"),
+                    session.console_show_error,
+                )),
         )
-        .child(info_row(
-            theme,
-            "[Info] Renderer initialized (Vulkan)",
-            "00:00.12",
-        ))
-        .child(info_row(
-            theme,
-            "[Info] Loaded scene scenes/main.scene.json",
-            "00:00.28",
-        ))
-        .child(info_row(
-            theme,
-            "[Warn] Fallback texture active on slot 0",
-            "00:00.31",
-        ))
+        .child(list)
 }
 
 fn build_game(theme: &Theme, i18n: &EditorI18n) -> ElementBox {

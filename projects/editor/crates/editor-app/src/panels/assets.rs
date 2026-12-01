@@ -4,7 +4,7 @@ use prism_ui::prelude::*;
 
 use crate::commands::EditorCommand;
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
-use crate::widgets::panel_shell;
+use crate::widgets::{panel_shell, search_bar};
 
 /// Whether `path` is a source/shader file that should open in the external IDE on click.
 pub fn is_code_asset(path: &str) -> bool {
@@ -31,23 +31,39 @@ impl EditorPanel for AssetsPanel {
     }
 
     fn view(&self, ctx: &PanelViewCtx, ui: &mut UiContext) {
-        let asset_list = ctx.doc.assets.clone();
-        ui.mount(panel_shell("ASSETS", 8.0, 4.0).child(virtual_list(
-            "assets:list",
-            asset_list.len(),
-            22.0,
-            100.0,
-            0.0,
-            move |idx| {
-                let path = &asset_list[idx];
-                let btn = button(("asset", idx as u32), path.clone());
-                if is_code_asset(path) {
-                    btn.tooltip("Click to open in configured IDE")
-                } else {
-                    btn
-                }
-            },
-        )));
+        let query = ctx.session.asset_search_query.trim().to_ascii_lowercase();
+        let filtered: Vec<(usize, String)> = ctx
+            .doc
+            .assets
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| query.is_empty() || path.to_ascii_lowercase().contains(&query))
+            .map(|(idx, path)| (idx, path.clone()))
+            .collect();
+        ui.mount(
+            panel_shell("ASSETS", 8.0, 4.0)
+                .child(search_bar(
+                    "assets:search",
+                    &ctx.session.asset_search_query,
+                    "Filter assets...",
+                ))
+                .child(virtual_list(
+                    "assets:list",
+                    filtered.len(),
+                    22.0,
+                    100.0,
+                    0.0,
+                    move |row_idx| {
+                        let (orig_idx, ref path) = filtered[row_idx];
+                        let btn = button(("asset", orig_idx as u32), path.clone());
+                        if is_code_asset(path) {
+                            btn.tooltip("Click to open in configured IDE")
+                        } else {
+                            btn
+                        }
+                    },
+                )),
+        );
     }
 
     fn handle_action(
@@ -56,17 +72,22 @@ impl EditorPanel for AssetsPanel {
         ctx: &PanelViewCtx,
         cmds: &mut Vec<EditorCommand>,
     ) {
-        let UiAction::Clicked(key) = action else {
-            return;
-        };
-        for (idx, path) in ctx.doc.assets.iter().enumerate() {
-            if *key == ("asset", idx as u32).into_node_key() && is_code_asset(path) {
-                cmds.push(EditorCommand::OpenInIde {
-                    path: path.clone(),
-                    line: None,
-                });
-                break;
+        match action {
+            UiAction::TextChanged { key, text } if *key == "assets:search".into_node_key() => {
+                cmds.push(EditorCommand::SetAssetSearchQuery(text.clone()));
             }
+            UiAction::Clicked(key) => {
+                for (idx, path) in ctx.doc.assets.iter().enumerate() {
+                    if *key == ("asset", idx as u32).into_node_key() && is_code_asset(path) {
+                        cmds.push(EditorCommand::OpenInIde {
+                            path: path.clone(),
+                            line: None,
+                        });
+                        break;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

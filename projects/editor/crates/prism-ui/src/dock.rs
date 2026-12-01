@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use glam::Vec2;
 
 use crate::behavior::UiAction;
-use crate::elements::{col, row, spacer, text, ElementBox, UiContext};
+use crate::elements::{col, row, text, ElementBox, UiContext};
 use crate::icons::{hairline, icon_view, macos_traffic_lights, IconKind, IconSet};
 use crate::material::Material;
 use crate::style::{Align, Color, Edges, Justify, Length, Rect};
@@ -636,17 +636,25 @@ impl WindowLayout {
         }
 
         if input.secondary_just_pressed {
-            if let Some(bar) = self
-                .cached_tab_bars
+            let blocked_by_floating = self
+                .floating
                 .iter()
-                .find(|b| b.rect.contains(input.pointer_pos))
-                .cloned()
-            {
-                self.open_context_menu = Some(DockContextMenu {
-                    area_id: bar.area_id,
-                    active_window: bar.active_window,
-                    anchor: input.pointer_pos,
-                });
+                .any(|w| w.rect.contains(input.pointer_pos));
+            if !blocked_by_floating {
+                if let Some(bar) = self
+                    .cached_tab_bars
+                    .iter()
+                    .find(|b| b.rect.contains(input.pointer_pos))
+                    .cloned()
+                {
+                    self.open_context_menu = Some(DockContextMenu {
+                        area_id: bar.area_id,
+                        active_window: bar.active_window,
+                        anchor: input.pointer_pos,
+                    });
+                } else {
+                    self.open_context_menu = None;
+                }
             } else {
                 self.open_context_menu = None;
             }
@@ -1203,48 +1211,57 @@ impl WindowLayout {
                         );
                         let mut tab_x = rect.x + 6.0;
                         ctx.with_parent(bar, |ctx| {
-                            for (idx, win_id) in area.windows.iter().enumerate() {
-                                let is_active = idx == area.active_tab;
-                                let meta = self.windows.get(win_id);
-                                let title = meta.map_or(win_id.as_str(), |m| m.title.as_str());
-                                let tab_w = (title.len() as f32 * 7.5 + 18.0).max(56.0);
+                            let tabs_strip = ctx.mount(
+                                row()
+                                    .grow(1.0)
+                                    .height(Length::Percent(100.0))
+                                    .gap(4.0)
+                                    .align(Align::Center)
+                                    .clip(),
+                            );
+                            ctx.with_parent(tabs_strip, |ctx| {
+                                for (idx, win_id) in area.windows.iter().enumerate() {
+                                    let is_active = idx == area.active_tab;
+                                    let meta = self.windows.get(win_id);
+                                    let title = meta.map_or(win_id.as_str(), |m| m.title.as_str());
+                                    let tab_w = (title.len() as f32 * 7.5 + 18.0).max(56.0);
 
-                                self.cached_tabs.push(CachedTabHit {
-                                    area_id: area.id,
-                                    window_id: win_id.clone(),
-                                    rect: Rect::new(
-                                        tab_x,
-                                        rect.y + 3.0,
-                                        tab_w,
-                                        TAB_BAR_HEIGHT - 6.0,
-                                    ),
-                                });
-                                tab_x += tab_w + 4.0;
+                                    self.cached_tabs.push(CachedTabHit {
+                                        area_id: area.id,
+                                        window_id: win_id.clone(),
+                                        rect: Rect::new(
+                                            tab_x,
+                                            rect.y + 3.0,
+                                            tab_w,
+                                            TAB_BAR_HEIGHT - 6.0,
+                                        ),
+                                    });
+                                    tab_x += tab_w + 4.0;
 
-                                let tab_bg = if is_active {
-                                    theme.panel_alt
-                                } else {
-                                    Color::TRANSPARENT
-                                };
-                                let text_color = if is_active {
-                                    theme.text_strong
-                                } else {
-                                    theme.muted
-                                };
-                                ctx.mount(
-                                    row()
-                                        .key(DockNodeKey::tab(area.id, win_id))
-                                        .height(Length::Px(TAB_BAR_HEIGHT - 6.0))
-                                        .padding(Edges::symmetric(8.0, 2.0))
-                                        .gap(6.0)
-                                        .radius(5.0)
-                                        .align(Align::Center)
-                                        .justify(Justify::SpaceBetween)
-                                        .bg(tab_bg)
-                                        .child(text(text_color, theme.font_size_small, title)),
-                                );
-                            }
-                            ctx.mount(spacer());
+                                    let tab_bg = if is_active {
+                                        theme.panel_alt
+                                    } else {
+                                        Color::TRANSPARENT
+                                    };
+                                    let text_color = if is_active {
+                                        theme.text_strong
+                                    } else {
+                                        theme.muted
+                                    };
+                                    ctx.mount(
+                                        row()
+                                            .key(DockNodeKey::tab(area.id, win_id))
+                                            .height(Length::Px(TAB_BAR_HEIGHT - 6.0))
+                                            .padding(Edges::symmetric(8.0, 2.0))
+                                            .gap(6.0)
+                                            .radius(5.0)
+                                            .align(Align::Center)
+                                            .justify(Justify::SpaceBetween)
+                                            .bg(tab_bg)
+                                            .child(text(text_color, theme.font_size_small, title)),
+                                    );
+                                }
+                            });
                             ctx.mount(
                                 row()
                                     .key(DockNodeKey::area_menu(area.id))

@@ -610,3 +610,53 @@ fn profiler_chart_click_selects_frame_pauses_live_and_inspects_detail() {
     assert_eq!(editor.profiler.selected_frame, None);
     assert!(editor.profiler.live);
 }
+
+#[test]
+fn bridge_text_committed_tooltip_dwell_and_console_filter_work() {
+    let mut world = prism_engine::ecs::World::new();
+    world.insert_resource(prism_engine::ui::UiInputState {
+        pressed_keys: vec![
+            prism_engine::input::KeyCode::KeyW,
+            prism_engine::input::KeyCode::Digit3,
+        ],
+        shift_held: true,
+        ctrl_held: false,
+        ..Default::default()
+    });
+    let ui_in = bridge::read_engine_input(&world, 0.0);
+    assert_eq!(ui_in.text_committed, "W#");
+    assert!(ui_in.pressed_keys.contains(&UiKey::Char('3')));
+
+    let mut editor = EditorUiState::default();
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    let play_node = editor
+        .tree
+        .node_by_key("toolbar:play".into_node_key())
+        .expect("play button exists");
+    let play_rect = editor.tree.node(play_node).unwrap().computed_rect;
+    let center = Vec2::new(
+        play_rect.x + play_rect.w * 0.5,
+        play_rect.y + play_rect.h * 0.5,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: center,
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert!(editor.tree.step_animations(0.25));
+    assert!(editor.tree.active_tooltip().is_none());
+    let _ = editor.tree.step_animations(0.25);
+    assert!(editor.tree.active_tooltip().is_some());
+
+    editor.apply_commands(vec![
+        EditorCommand::SetAssetSearchQuery("slang".into()),
+        EditorCommand::ConsoleToggleInfo,
+        EditorCommand::ConsoleClear,
+    ]);
+    assert_eq!(editor.session.asset_search_query, "slang");
+    assert!(!editor.session.console_show_info);
+    assert!(editor.session.console_logs.is_empty());
+}

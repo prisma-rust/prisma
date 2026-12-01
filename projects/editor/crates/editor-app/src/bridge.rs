@@ -57,6 +57,14 @@ pub fn read_engine_input_scaled(world: &World, time_seconds: f64, ui_scale: f32)
         .collect();
     let escape_pressed = pressed_keys.contains(&UiKey::Escape);
     let backspace_pressed = pressed_keys.contains(&UiKey::Backspace);
+    let mut text_committed = String::new();
+    if !input.ctrl_held {
+        for key in &input.pressed_keys {
+            if let Some(ch) = key_to_committed_char(*key, input.shift_held) {
+                text_committed.push(ch);
+            }
+        }
+    }
     UiInput {
         pointer_pos: Vec2::new(mx / s, my / s),
         primary_down: input.left_held,
@@ -67,7 +75,7 @@ pub fn read_engine_input_scaled(world: &World, time_seconds: f64, ui_scale: f32)
         shift_held: input.shift_held,
         ctrl_held: input.ctrl_held,
         alt_held: false,
-        text_committed: String::new(),
+        text_committed,
         backspace_pressed,
         escape_pressed,
         pressed_keys,
@@ -78,6 +86,46 @@ pub fn read_engine_input_scaled(world: &World, time_seconds: f64, ui_scale: f32)
 /// Sample `UiInputState` into logical `prism_ui::UiInput` using [`UiDpiScale`].
 pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
     read_engine_input_scaled(world, time_seconds, resolve_ui_scale(world, None))
+}
+
+fn key_to_committed_char(key: prism_engine::input::KeyCode, shift: bool) -> Option<char> {
+    use prism_engine::input::KeyCode;
+    let base = match key {
+        KeyCode::Space => return Some(' '),
+        KeyCode::Digit0 => return Some(if shift { ')' } else { '0' }),
+        KeyCode::Digit1 => return Some(if shift { '!' } else { '1' }),
+        KeyCode::Digit2 => return Some(if shift { '@' } else { '2' }),
+        KeyCode::Digit3 => return Some(if shift { '#' } else { '3' }),
+        KeyCode::Digit4 => return Some(if shift { '$' } else { '4' }),
+        KeyCode::Digit5 => return Some(if shift { '%' } else { '5' }),
+        KeyCode::Digit6 => return Some(if shift { '^' } else { '6' }),
+        KeyCode::Digit7 => return Some(if shift { '&' } else { '7' }),
+        KeyCode::Digit8 => return Some(if shift { '*' } else { '8' }),
+        KeyCode::Digit9 => return Some(if shift { '(' } else { '9' }),
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyD => 'd',
+        KeyCode::KeyE => 'e',
+        KeyCode::KeyQ => 'q',
+        KeyCode::KeyS => 's',
+        KeyCode::KeyT => 't',
+        KeyCode::KeyW => 'w',
+        KeyCode::Other(0xBD) => return Some(if shift { '_' } else { '-' }),
+        KeyCode::Other(0xBE) => return Some(if shift { '>' } else { '.' }),
+        KeyCode::Other(0xBF) => return Some(if shift { '?' } else { '/' }),
+        KeyCode::Other(0xBC) => return Some(if shift { '<' } else { ',' }),
+        KeyCode::Other(0xBB) => return Some(if shift { '+' } else { '=' }),
+        KeyCode::Other(0xBA) => return Some(if shift { ':' } else { ';' }),
+        KeyCode::Other(0xDC) => return Some(if shift { '|' } else { '\\' }),
+        KeyCode::Other(code) if (b'A' as u32..=b'Z' as u32).contains(&code) => {
+            (code as u8 as char).to_ascii_lowercase()
+        }
+        _ => return None,
+    };
+    Some(if shift {
+        base.to_ascii_uppercase()
+    } else {
+        base
+    })
 }
 
 fn map_key_code(key: prism_engine::input::KeyCode) -> Option<UiKey> {
@@ -91,6 +139,16 @@ fn map_key_code(key: prism_engine::input::KeyCode) -> Option<UiKey> {
         KeyCode::ArrowDown => UiKey::ArrowDown,
         KeyCode::ArrowLeft => UiKey::ArrowLeft,
         KeyCode::ArrowRight => UiKey::ArrowRight,
+        KeyCode::Digit0 => UiKey::Char('0'),
+        KeyCode::Digit1 => UiKey::Char('1'),
+        KeyCode::Digit2 => UiKey::Char('2'),
+        KeyCode::Digit3 => UiKey::Char('3'),
+        KeyCode::Digit4 => UiKey::Char('4'),
+        KeyCode::Digit5 => UiKey::Char('5'),
+        KeyCode::Digit6 => UiKey::Char('6'),
+        KeyCode::Digit7 => UiKey::Char('7'),
+        KeyCode::Digit8 => UiKey::Char('8'),
+        KeyCode::Digit9 => UiKey::Char('9'),
         KeyCode::KeyA => UiKey::Char('a'),
         KeyCode::KeyD => UiKey::Char('d'),
         KeyCode::KeyE => UiKey::Char('e'),
@@ -260,14 +318,19 @@ pub fn submit_draw_list(world: &mut World, src: &UiDrawList) {
 /// Hand the editor draw packet to the engine scaled by `ui_scale` into physical pixels.
 pub fn submit_draw_list_scaled(world: &mut World, src: &UiDrawList, ui_scale: f32) {
     let packet = to_ui_overlay_scaled(src, ui_scale);
+    submit_overlay_packet(world, &packet);
+}
+
+/// Submit a pre-built, already-scaled [`prism_ui_draw::UiOverlayInput`] into `World`.
+pub fn submit_overlay_packet(world: &mut World, packet: &prism_ui_draw::UiOverlayInput) {
     let mut engine_list = world
         .remove_resource::<prism_engine::ui::UiDrawList>()
         .unwrap_or_default();
-    for (idx, cmd) in packet.order.into_iter().enumerate() {
+    for (idx, cmd) in packet.order.iter().enumerate() {
         let order = idx as u32;
         match cmd {
             prism_ui_draw::UiOverlayDraw::Quad(index) => {
-                if let Some(quad) = packet.quads.get(index as usize) {
+                if let Some(quad) = packet.quads.get(*index as usize) {
                     engine_list.push_quad(prism_engine::ui::UiQuad {
                         rect: quad.rect,
                         color: quad.color,
@@ -280,7 +343,7 @@ pub fn submit_draw_list_scaled(world: &mut World, src: &UiDrawList, ui_scale: f3
                 }
             }
             prism_ui_draw::UiOverlayDraw::Text(index) => {
-                if let Some(text) = packet.texts.get(index as usize) {
+                if let Some(text) = packet.texts.get(*index as usize) {
                     engine_list.push_text(prism_engine::ui::UiTextCmd {
                         rect: text.rect,
                         content: text.content.clone(),

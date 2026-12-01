@@ -692,14 +692,13 @@ impl UiTree {
 
     pub fn step_animations(&mut self, dt: f32) -> bool {
         self.step_tooltip(dt);
+        let tooltip_pending = (self.tooltip_hovered.is_some() && self.active_tooltip.is_none())
+            || (self.tooltip_hovered.is_none() && self.tooltip_warm_elapsed > 0.0);
         #[cfg(feature = "ui-tween")]
-        {
-            self.tweens.step(dt)
-        }
+        let tween_active = self.tweens.step(dt);
         #[cfg(not(feature = "ui-tween"))]
-        {
-            false
-        }
+        let tween_active = false;
+        tooltip_pending || tween_active
     }
 
     fn step_tooltip(&mut self, dt: f32) {
