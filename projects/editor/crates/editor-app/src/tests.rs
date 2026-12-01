@@ -349,3 +349,54 @@ fn profiler_and_frame_debugger_pause_step_and_export_deeptrace() {
     assert!(!editor.frame_debugger.debug_control.freeze_temporal);
     assert!(!editor.frame_debugger.debug_control.pessimistic_barrier);
 }
+
+#[test]
+fn editor_profiler_graphic_and_memory_modes_record_hitches_and_render() {
+    use crate::panels::profiler::{EditorFrameTimings, MemorySnapshot, ProfilerTab};
+
+    let mut editor = EditorUiState::default();
+    editor.apply_menu_actions(vec![MenuAction::Command("window.profiler".into())]);
+
+    editor.profiler.record_editor_frame(EditorFrameTimings {
+        tick_ms: 21.5,
+        ui_build_ms: 14.2,
+        ui_layout_ms: 3.1,
+        ui_input_ms: 1.0,
+        ui_draw_list_ms: 2.2,
+        bridge_submit_ms: 1.0,
+        ui_nodes: 320,
+        draw_commands: 640,
+        open_windows: 5,
+        idle_skipped: false,
+        active_animations: false,
+    });
+    assert_eq!(editor.profiler.hitch_count, 1);
+    assert_eq!(editor.profiler.recent_hitches.len(), 1);
+    assert_eq!(editor.profiler.recent_hitches[0].dominant_phase, "ui_build");
+
+    editor.profiler.record_memory(MemorySnapshot {
+        process_rss_bytes: None,
+        entities: 3,
+        assets: 4,
+        undo_depth: 1,
+        redo_depth: 0,
+        ui_nodes: 320,
+        draw_commands: 640,
+        deeptrace_spans: 12,
+    });
+    assert_eq!(editor.profiler.memory.entities, 3);
+
+    for tab in [
+        ProfilerTab::EditorProfiler,
+        ProfilerTab::Graphic,
+        ProfilerTab::Memory,
+    ] {
+        editor.apply_commands(vec![EditorCommand::SetProfilerTab(tab)]);
+        editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+        assert!(!editor.draw_list.commands.is_empty());
+    }
+
+    editor.apply_commands(vec![EditorCommand::ClearEditorHitches]);
+    assert_eq!(editor.profiler.hitch_count, 0);
+    assert!(editor.profiler.recent_hitches.is_empty());
+}

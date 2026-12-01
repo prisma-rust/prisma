@@ -326,6 +326,11 @@ impl UiTree {
         }
     }
 
+    /// Number of UI nodes currently retained in the tree.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// Clear node storage for the new frame while preserving cross-frame interaction/scroll/text/tween state.
     pub fn begin_frame(&mut self) {
         for (id, scroll) in &self.scrollables {

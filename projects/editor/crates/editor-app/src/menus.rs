@@ -3,8 +3,8 @@
 use prism_ui::prelude::*;
 
 use crate::commands::{EditorCommand, LayoutPreset, UndoStack};
+use crate::panels::windows::TOOL_WINDOWS;
 use crate::panels::{PanelRegistry, PanelViewCtx};
-use crate::windows::TOOL_WINDOWS;
 
 /// Build the editor's top-level menu bar from read-only state and registered panels.
 pub fn build_menus(

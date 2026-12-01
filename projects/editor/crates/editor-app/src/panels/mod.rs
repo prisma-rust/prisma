@@ -6,9 +6,12 @@
 //! touch engine internals (`World`, Vulkan, winit).
 
 pub mod assets;
+pub mod frame_debugger;
 pub mod hierarchy;
 pub mod inspector_panel;
+pub mod profiler;
 pub mod viewport;
+pub mod windows;
 
 #[cfg(test)]
 mod _template;

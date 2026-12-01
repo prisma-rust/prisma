@@ -8,9 +8,9 @@ use serde_json::Value;
 use prism_app::MaterialOverride;
 use prism_ui::prelude::{Locale, ThemePreset, WindowId};
 
-use crate::frame_debugger::FrameDebuggerTab;
 use crate::inspector::FieldEdit;
-use crate::profiler::ProfilerTab;
+use crate::panels::frame_debugger::FrameDebuggerTab;
+use crate::panels::profiler::ProfilerTab;
 use crate::state::{EditorDocument, EditorEntity, GizmoMode};
 
 /// A document mutation that knows how to apply and revert itself.
@@ -227,6 +227,7 @@ pub enum EditorCommand {
     StepProjectFrame,
     SetProfilerTab(ProfilerTab),
     ToggleProfilerLive,
+    ClearEditorHitches,
     ToggleDeepTrace,
     ClearDeepTrace,
     SetDeepTraceFilter(String),

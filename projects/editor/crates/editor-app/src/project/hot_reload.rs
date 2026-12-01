@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::project_build::{build_preview_module, compile_slang_shader, SdkLayout};
-use crate::toolchain::{ExternalToolsConfig, ToolProbe};
+use crate::project::project_build::{build_preview_module, compile_slang_shader, SdkLayout};
+use crate::project::toolchain::{ExternalToolsConfig, ToolProbe};
 
 /// File changes detected during a single poll tick.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -4,13 +4,13 @@ use prism_ui::elements::text;
 use prism_ui::prelude::*;
 
 use crate::commands::{EditorCommand, LayoutPreset};
-use crate::frame_debugger::{
+use crate::i18n::EditorI18n;
+use crate::panels::frame_debugger::{
     build_frame_debugger_body, handle_frame_debugger_action, FrameDebuggerState,
 };
-use crate::i18n::EditorI18n;
+use crate::panels::profiler::{build_profiler_body, handle_profiler_action, ProfilerState};
 use crate::panels::PanelRegistry;
-use crate::profiler::{build_profiler_body, handle_profiler_action, ProfilerState};
-use crate::toolchain::{ExternalToolsConfig, ToolProbe};
+use crate::project::toolchain::{ExternalToolsConfig, ToolProbe};
 use crate::widgets::{info_row, themed_panel_shell as panel_shell};
 
 /// Tool windows that are not contributed by the panel registry.
@@ -152,6 +152,7 @@ pub fn build_tool_window(
             theme,
             i18n.t("window.profiler"),
             ctx.profiler,
+            ctx.frame_debugger.report.as_ref(),
             ctx.simulation_paused,
         )),
         "frame_debugger" => Some(build_frame_debugger_body(

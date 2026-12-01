@@ -11,7 +11,7 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 
-use crate::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
+use crate::project::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 
 const SDK_MANIFEST_FILE: &str = "sdk-manifest.json";
 

@@ -5,18 +5,13 @@
 pub mod about;
 pub mod bridge;
 pub mod commands;
-pub mod frame_debugger;
-pub mod hot_reload;
 pub mod i18n;
 pub mod inspector;
 pub mod menus;
 pub mod panels;
-pub mod profiler;
-pub mod project_build;
+pub mod project;
 pub mod state;
-pub mod toolchain;
 pub mod widgets;
-pub mod windows;
 
 use std::path::PathBuf;
 
@@ -27,17 +22,17 @@ use prism_ui::prelude::*;
 
 use crate::about::{about_default_rect, build_about_body_localized, ABOUT_CLOSE_KEY};
 use crate::commands::{EditorCommand, LayoutPreset, ReversibleCommand, UndoStack};
-use crate::frame_debugger::FrameDebuggerState;
-use crate::hot_reload::ProjectHotReloader;
 use crate::i18n::EditorI18n;
 use crate::menus::{build_menus, menu_actions_to_commands};
+use crate::panels::frame_debugger::FrameDebuggerState;
+use crate::panels::profiler::{EditorFrameTimings, MemorySnapshot, ProfilerState, ProfilerTab};
+use crate::panels::windows::{self, ProjectSettingsCtx, ToolWindowCtx};
 use crate::panels::{EditorPanel, EditorPlugin, PanelRegistry, PanelViewCtx};
-use crate::profiler::ProfilerState;
-use crate::project_build::{build_project_binary, SdkLayout};
+use crate::project::hot_reload::ProjectHotReloader;
+use crate::project::project_build::{build_project_binary, SdkLayout};
+use crate::project::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::state::{EditorDocument, EditorSession};
-use crate::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::widgets::{editor_toolbar, toolbar_action_to_command};
-use crate::windows::{ProjectSettingsCtx, ToolWindowCtx};
 
 pub use crate::state::{EditorEntity, GizmoMode};
 
@@ -95,6 +90,8 @@ pub struct EditorUiState {
     pub profiler: ProfilerState,
     /// Live Frame Debugger state.
     pub frame_debugger: FrameDebuggerState,
+    /// Self-profiling timings of the most recent `build_and_step` execution.
+    last_build_timings: EditorFrameTimings,
 }
 
 std::thread_local! {
@@ -153,6 +150,7 @@ impl Default for EditorUiState {
             step_frames_pending: 0,
             profiler: ProfilerState::default(),
             frame_debugger: FrameDebuggerState::default(),
+            last_build_timings: EditorFrameTimings::default(),
         }
     }
 }
@@ -357,6 +355,9 @@ impl EditorUiState {
                 EditorCommand::ToggleProfilerLive => {
                     self.profiler.live = !self.profiler.live;
                 }
+                EditorCommand::ClearEditorHitches => {
+                    self.profiler.clear_editor_hitches();
+                }
                 EditorCommand::ToggleDeepTrace => {
                     self.profiler.deeptrace_enabled = !self.profiler.deeptrace_enabled;
                     prism_engine::util::timing::set_live_trace_enabled(
@@ -550,6 +551,7 @@ impl EditorUiState {
         input: &UiInput,
         dt: f32,
     ) -> Vec<UiAction> {
+        let build_start = std::time::Instant::now();
         self.last_viewport = viewport_size;
         self.tree.begin_frame();
 
@@ -632,10 +634,14 @@ impl EditorUiState {
             mount_active_tooltip(&mut ui, &theme, viewport_size);
         }
 
+        let ui_build_ms = build_start.elapsed().as_secs_f32() * 1000.0;
+        let layout_start = std::time::Instant::now();
         {
             let _layout = prism_engine::util::timing::span("editor::ui_layout");
             self.tree.compute_layout(viewport_size);
         }
+        let ui_layout_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
+        let input_start = std::time::Instant::now();
         let actions = {
             let _input = prism_engine::util::timing::span("editor::ui_input");
             self.tree.process_input(input)
@@ -712,6 +718,8 @@ impl EditorUiState {
         self.apply_commands(cmds);
 
         self.has_active_animations = self.tree.step_animations(dt);
+        let ui_input_ms = input_start.elapsed().as_secs_f32() * 1000.0;
+        let draw_start = std::time::Instant::now();
         {
             let mut draw = prism_engine::util::timing::span("editor::ui_draw_list");
             self.tree.default_text_shadow =
@@ -719,6 +727,25 @@ impl EditorUiState {
             self.tree.build_draw_list(&mut self.draw_list);
             draw.detail(format!("commands={}", self.draw_list.commands.len()));
         }
+        let ui_draw_list_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
+        self.last_build_timings = EditorFrameTimings {
+            tick_ms: 0.0,
+            ui_build_ms,
+            ui_layout_ms,
+            ui_input_ms,
+            ui_draw_list_ms,
+            bridge_submit_ms: 0.0,
+            ui_nodes: self.tree.node_count(),
+            draw_commands: self.draw_list.commands.len(),
+            open_windows: self
+                .window_layout
+                .windows
+                .keys()
+                .filter(|id| self.window_layout.is_window_open(id))
+                .count(),
+            idle_skipped: false,
+            active_animations: self.has_active_animations,
+        };
         actions
     }
 }
@@ -778,6 +805,7 @@ fn frame_input_signature(screen: Vec2, input: &UiInput, state: &EditorUiState) -
 }
 
 fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
+    let tick_start = std::time::Instant::now();
     let _span = prism_engine::util::timing::span("editor::tick");
     let mut state = world.remove_resource::<EditorUiState>().unwrap_or_default();
     sync_uploaded_icons(world, &mut state);
@@ -792,11 +820,51 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
         state.build_and_step(screen, &input, dt);
         state.last_frame_sig = Some(sig);
     }
+    let submit_start = std::time::Instant::now();
     bridge::submit_draw_list(world, &state.draw_list);
+    let bridge_submit_ms = submit_start.elapsed().as_secs_f32() * 1000.0;
     bridge::submit_cursor(world, state.desired_cursor);
     world.insert_resource(prism_engine::ui::HostUiActive(
         state.session.playing || state.has_active_animations || !can_skip,
     ));
+
+    let tick_ms = tick_start.elapsed().as_secs_f32() * 1000.0;
+    let frame_timings = if can_skip {
+        EditorFrameTimings {
+            tick_ms,
+            bridge_submit_ms,
+            ui_nodes: state.tree.node_count(),
+            draw_commands: state.draw_list.commands.len(),
+            open_windows: state
+                .window_layout
+                .windows
+                .keys()
+                .filter(|id| state.window_layout.is_window_open(id))
+                .count(),
+            idle_skipped: true,
+            active_animations: state.has_active_animations,
+            ..Default::default()
+        }
+    } else {
+        EditorFrameTimings {
+            tick_ms,
+            bridge_submit_ms,
+            ..state.last_build_timings
+        }
+    };
+    state.profiler.record_editor_frame(frame_timings);
+    let mem = MemorySnapshot {
+        process_rss_bytes: None,
+        entities: state.doc.entities.len(),
+        assets: state.doc.assets.len(),
+        undo_depth: if state.undo.can_undo() { 1 } else { 0 },
+        redo_depth: if state.undo.can_redo() { 1 } else { 0 },
+        ui_nodes: state.tree.node_count(),
+        draw_commands: state.draw_list.commands.len(),
+        deeptrace_spans: state.profiler.deeptrace_spans.len(),
+    };
+    state.profiler.record_memory(mem);
+
     if state.exit_requested {
         bridge::request_exit(world);
     }
@@ -848,6 +916,15 @@ impl prism_app::FrameHook for EditorFrameHook {
             if state.profiler.deeptrace_enabled {
                 let spans = prism_engine::util::timing::drain_live_spans();
                 state.profiler.push_trace_spans(spans);
+            }
+            if state.window_layout.is_window_open(&"profiler".into())
+                && matches!(
+                    state.profiler.tab,
+                    ProfilerTab::Graphic | ProfilerTab::Memory
+                )
+                && stats.render_seq.is_multiple_of(30)
+            {
+                shared.request_graph_report();
             }
             sync_frame_debugger(&mut state.frame_debugger, shared);
             paused = state.simulation_paused;
