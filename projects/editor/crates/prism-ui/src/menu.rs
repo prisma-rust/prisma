@@ -76,8 +76,34 @@ impl MenuState {
     }
 
     /// Whether the menu with this id is currently open.
+    /// Whether `id` is the currently open top-level menu.
     pub fn is_open(&self, id: &str) -> bool {
         self.open.as_deref() == Some(id)
+    }
+
+    /// Whether `scope` (either `"menu"` or `"menu/sub1/sub2"`) is currently open.
+    pub fn is_scope_open(&self, scope: &str) -> bool {
+        let Some(root) = self.open.as_deref() else {
+            return false;
+        };
+        if scope == root {
+            return true;
+        }
+        let Some(rest) = scope.strip_prefix(root).and_then(|s| s.strip_prefix('/')) else {
+            return false;
+        };
+        let mut parts = rest.split('/');
+        for label in &self.submenu_branch {
+            match parts.next() {
+                Some(part) if part == label => {
+                    if parts.clone().next().is_none() {
+                        return true;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Whether any menu is open.
@@ -443,7 +469,7 @@ impl MenuState {
                     }
                 }
                 MenuNodeKey::Item { menu, command } => {
-                    if !self.is_open(&menu) {
+                    if !self.is_scope_open(&menu) {
                         continue;
                     }
                     if command.starts_with("toggle:") {

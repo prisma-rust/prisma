@@ -364,3 +364,63 @@ fn prediction_cone_switches_after_300ms_dwell_when_stopped_inside_triangle() {
         "stopping inside the cone for 300ms must switch to the hovered sibling item"
     );
 }
+
+#[test]
+fn clicking_a_nested_submenu_item_emits_action_and_closes() {
+    let viewport = Vec2::new(1280.0, 720.0);
+    let menus = vec![Menu::new("window", "Window").item(MenuEntry::submenu(
+        "Analysis",
+        vec![MenuEntry::checkbox("Profiler", "window.profiler", false)],
+    ))];
+    let mut state = MenuState::default();
+    state.open_menu("window");
+    state.submenu_branch = vec!["Analysis".to_string()];
+
+    let mut tree = UiTree::new();
+    tree.begin_frame();
+    {
+        let mut ctx = UiContext::new(&mut tree);
+        let root =
+            ctx.mount(crate::elements::col().size(Length::Px(viewport.x), Length::Px(viewport.y)));
+        ctx.with_parent(root, |ui| {
+            MenuBar::new(Theme::dark(), viewport)
+                .menus(menus)
+                .mount(ui, &state);
+        });
+    }
+    tree.compute_layout(viewport);
+
+    let item_rect = rect(
+        &tree,
+        MenuNodeKey::item_key("window/Analysis", "window.profiler"),
+    );
+    let click_pos = Vec2::new(
+        item_rect.x + item_rect.w * 0.5,
+        item_rect.y + item_rect.h * 0.5,
+    );
+    let press = UiInput {
+        pointer_pos: click_pos,
+        primary_down: true,
+        primary_just_pressed: true,
+        ..Default::default()
+    };
+    let _ = tree.process_input(&press);
+    let release = UiInput {
+        pointer_pos: click_pos,
+        primary_just_released: true,
+        ..Default::default()
+    };
+    let ui_actions = tree.process_input(&release);
+    let menu_actions = state.handle_actions(&ui_actions);
+    assert_eq!(
+        menu_actions,
+        vec![
+            MenuAction::Toggled {
+                command: "window.profiler".to_string(),
+                value: true,
+            },
+            MenuAction::OpenChanged(None),
+        ]
+    );
+    assert!(!state.any_open());
+}

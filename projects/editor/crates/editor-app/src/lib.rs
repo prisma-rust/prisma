@@ -853,6 +853,7 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     let sig = frame_input_signature(screen, &input, &state);
     let can_skip = state.last_frame_sig == Some(sig)
         && !state.has_active_animations
+        && !state.menu.any_open()
         && !state.draw_list.commands.is_empty();
     if !can_skip {
         state.build_and_step(screen, &input, dt);
