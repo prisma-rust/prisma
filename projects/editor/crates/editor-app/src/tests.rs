@@ -534,3 +534,79 @@ fn checkbox_menu_toggled_actions_apply_and_toggle_windows() {
     }]);
     assert!(!editor.window_layout.is_window_open(&"profiler".into()));
 }
+
+#[test]
+fn profiler_chart_click_selects_frame_pauses_live_and_inspects_detail() {
+    let mut editor = EditorUiState::default();
+    editor.apply_menu_actions(vec![MenuAction::Toggled {
+        command: "window.profiler".into(),
+        value: true,
+    }]);
+
+    for seq in 1..=3_u64 {
+        editor.profiler.push_stats(&prism_app::RenderStats {
+            render_seq: seq,
+            frame_time_ms: seq as f32 * 5.0,
+            fps: 60.0,
+            gpu_timings: Some(prism_app::GpuTimings {
+                supported: true,
+                frame_ms: seq as f32 * 3.0,
+                total_ms: seq as f32 * 3.0,
+                passes: vec![prism_app::PassTiming {
+                    name: format!("pass_{seq}"),
+                    ms: seq as f32 * 3.0,
+                }],
+            }),
+            ..Default::default()
+        });
+    }
+    assert_eq!(editor.profiler.history.len(), 3);
+    assert!(editor.profiler.live);
+
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    let slot_node = editor
+        .tree
+        .node_by_key(("prof:frame_slot", 1_u64).into_node_key())
+        .expect("chart frame slot exists");
+    let slot_rect = editor.tree.node(slot_node).unwrap().computed_rect;
+    let center = Vec2::new(
+        slot_rect.x + slot_rect.w * 0.5,
+        slot_rect.y + slot_rect.h * 0.5,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: center,
+            primary_down: true,
+            primary_just_pressed: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: center,
+            primary_just_released: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+
+    assert_eq!(editor.profiler.selected_frame, Some(1));
+    assert!(!editor.profiler.live);
+    let sample = editor
+        .profiler
+        .inspected_sample()
+        .expect("inspected sample");
+    assert_eq!(sample.render_seq, 2);
+    assert_eq!(sample.gpu_passes[0].name, "pass_2");
+
+    editor.apply_commands(vec![EditorCommand::StepProfilerHistoryFrame(1)]);
+    assert_eq!(editor.profiler.selected_frame, Some(2));
+    assert_eq!(editor.profiler.inspected_sample().unwrap().render_seq, 3);
+
+    editor.apply_commands(vec![EditorCommand::SelectProfilerHistoryFrame(None)]);
+    assert_eq!(editor.profiler.selected_frame, None);
+    assert!(editor.profiler.live);
+}

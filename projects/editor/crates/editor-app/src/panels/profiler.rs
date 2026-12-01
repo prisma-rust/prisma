@@ -5,7 +5,7 @@ use std::path::Path;
 
 use glam::Vec2;
 use prism_app::render_graph_report::RenderGraphReport;
-use prism_app::RenderStats;
+use prism_app::{PassTiming, RenderStats};
 use prism_engine::util::timing::{live_spans_to_chrome_json, TraceSpan};
 use prism_ui::elements::text;
 use prism_ui::prelude::*;
@@ -13,7 +13,7 @@ use prism_ui::prelude::*;
 use crate::commands::EditorCommand;
 use crate::widgets::{info_row, search_bar, themed_panel_shell};
 
-const MAX_HISTORY_FRAMES: usize = 120;
+const MAX_HISTORY_FRAMES: usize = 90;
 const MAX_DEEPTRACE_SPANS: usize = 4096;
 const MAX_HITCH_RECORDS: usize = 10;
 const EDITOR_HITCH_THRESHOLD_MS: f32 = 16.67;
@@ -86,6 +86,22 @@ pub struct MemorySnapshot {
     pub deeptrace_spans: usize,
 }
 
+/// Complete per-frame snapshot stored in the Profiler timeline for click-to-inspect.
+#[derive(Clone, Debug, Default)]
+pub struct ProfilerFrameSample {
+    pub render_seq: u64,
+    pub fps: f32,
+    pub cpu_ms: f32,
+    pub gpu_ms: Option<f32>,
+    pub gpu_unmeasured_ms: f32,
+    pub gpu_passes: Vec<PassTiming>,
+    pub editor: EditorFrameTimings,
+    pub pt_frame_count: Option<u32>,
+    pub process_rss_bytes: Option<u64>,
+    pub entities: usize,
+    pub assets: usize,
+}
+
 /// Live profiler metrics and DeepTrace span buffer.
 #[derive(Clone, Debug)]
 pub struct ProfilerState {
@@ -96,10 +112,9 @@ pub struct ProfilerState {
     pub deeptrace_selected_frame: Option<u64>,
     pub deeptrace_spans: Vec<TraceSpan>,
     pub latest_stats: RenderStats,
-    pub cpu_history: VecDeque<f32>,
-    pub gpu_history: VecDeque<f32>,
+    pub history: VecDeque<ProfilerFrameSample>,
+    pub selected_frame: Option<usize>,
     pub latest_editor: EditorFrameTimings,
-    pub editor_history: VecDeque<f32>,
     pub editor_frame_seq: u64,
     pub rebuilt_frames: u64,
     pub idle_skipped_frames: u64,
@@ -119,10 +134,9 @@ impl Default for ProfilerState {
             deeptrace_selected_frame: None,
             deeptrace_spans: Vec::new(),
             latest_stats: RenderStats::default(),
-            cpu_history: VecDeque::with_capacity(MAX_HISTORY_FRAMES),
-            gpu_history: VecDeque::with_capacity(MAX_HISTORY_FRAMES),
+            history: VecDeque::with_capacity(MAX_HISTORY_FRAMES),
+            selected_frame: None,
             latest_editor: EditorFrameTimings::default(),
-            editor_history: VecDeque::with_capacity(MAX_HISTORY_FRAMES),
             editor_frame_seq: 0,
             rebuilt_frames: 0,
             idle_skipped_frames: 0,
@@ -144,18 +158,63 @@ impl ProfilerState {
             return;
         }
         self.latest_stats = stats.clone();
-        push_bounded(
-            &mut self.cpu_history,
-            stats.frame_time_ms,
-            MAX_HISTORY_FRAMES,
-        );
-        if let Some(gpu) = stats.gpu_timings.as_ref().filter(|g| g.supported) {
-            push_bounded(
-                &mut self.gpu_history,
-                gpu.frame_or_total_ms(),
-                MAX_HISTORY_FRAMES,
-            );
+        let gpu = stats.gpu_timings.as_ref().filter(|g| g.supported);
+        let sample = ProfilerFrameSample {
+            render_seq: stats.render_seq,
+            fps: stats.fps,
+            cpu_ms: if stats.frame_time_ms.is_finite() {
+                stats.frame_time_ms.max(0.0)
+            } else {
+                0.0
+            },
+            gpu_ms: gpu.map(|g| g.frame_or_total_ms().max(0.0)),
+            gpu_unmeasured_ms: gpu.map_or(0.0, |g| g.unmeasured_ms()),
+            gpu_passes: gpu.map_or_else(Vec::new, |g| g.passes.clone()),
+            editor: self.latest_editor,
+            pt_frame_count: stats.pt_frame_count,
+            process_rss_bytes: self.memory.process_rss_bytes,
+            entities: self.memory.entities,
+            assets: self.memory.assets,
+        };
+        if self.history.len() >= MAX_HISTORY_FRAMES {
+            self.history.pop_front();
+            if let Some(sel) = self.selected_frame {
+                self.selected_frame = sel.checked_sub(1);
+            }
         }
+        self.history.push_back(sample);
+    }
+
+    /// Select a specific frame in the timeline and pause live scrolling so it stays inspectable.
+    pub fn select_history_frame(&mut self, idx: Option<usize>) {
+        match idx {
+            Some(i) if i < self.history.len() => {
+                self.selected_frame = Some(i);
+                self.live = false;
+            }
+            _ => {
+                self.selected_frame = None;
+                self.live = true;
+            }
+        }
+    }
+
+    /// Step the selected timeline frame backward or forward by `delta`.
+    pub fn step_history_frame(&mut self, delta: isize) {
+        if self.history.is_empty() {
+            return;
+        }
+        let base = self.selected_frame.unwrap_or(self.history.len() - 1) as isize;
+        let next = (base + delta).clamp(0, (self.history.len() - 1) as isize) as usize;
+        self.selected_frame = Some(next);
+        self.live = false;
+    }
+
+    /// Return the currently inspected frame sample (selected or latest).
+    pub fn inspected_sample(&self) -> Option<&ProfilerFrameSample> {
+        self.selected_frame
+            .and_then(|idx| self.history.get(idx))
+            .or_else(|| self.history.back())
     }
 
     /// Record one editor tick's self-profiling timings and track hitches above 16.67 ms.
@@ -170,11 +229,6 @@ impl ProfilerState {
         } else {
             self.rebuilt_frames = self.rebuilt_frames.saturating_add(1);
         }
-        push_bounded(
-            &mut self.editor_history,
-            timings.tick_ms,
-            MAX_HISTORY_FRAMES,
-        );
         if timings.tick_ms > EDITOR_HITCH_THRESHOLD_MS {
             self.hitch_count = self.hitch_count.saturating_add(1);
             let (dominant_phase, dominant_ms) = timings.dominant_phase();
@@ -270,16 +324,6 @@ impl ProfilerState {
         std::fs::write(path, json)?;
         Ok(self.deeptrace_spans.len())
     }
-}
-
-fn push_bounded(buf: &mut VecDeque<f32>, val: f32, cap: usize) {
-    if !val.is_finite() || val < 0.0 {
-        return;
-    }
-    if buf.len() >= cap {
-        buf.pop_front();
-    }
-    buf.push_back(val);
 }
 
 /// Build the Profiler window body using existing widget templates and theme tokens.
@@ -418,8 +462,8 @@ fn build_editor_profiler_tab(theme: &Theme, state: &ProfilerState) -> ElementBox
             ),
         ));
 
-    if !state.editor_history.is_empty() {
-        body = body.child(build_history_strip(theme, &state.editor_history));
+    if !state.history.is_empty() {
+        body = body.child(build_profiler_chart(theme, state, true));
     }
 
     let mut hitch_list = col()
@@ -668,34 +712,9 @@ fn read_process_rss_bytes() -> Option<u64> {
 }
 
 fn build_overview_tab(theme: &Theme, state: &ProfilerState) -> ElementBox {
-    let stats = &state.latest_stats;
-    let gpu_ms = stats
-        .gpu_timings
-        .as_ref()
-        .filter(|g| g.supported)
-        .map(|g| format!("{:.2} ms", g.frame_or_total_ms()))
-        .unwrap_or_else(|| "n/a".to_string());
+    let mut body = col().width(Length::Percent(100.0)).grow(1.0).gap(6.0);
 
-    let mut body = col()
-        .width(Length::Percent(100.0))
-        .grow(1.0)
-        .gap(6.0)
-        .child(info_row(
-            theme,
-            "CPU Frame",
-            &format!("{:.2} ms ({:.0} FPS)", stats.frame_time_ms, stats.fps),
-        ))
-        .child(info_row(theme, "GPU Frame", &gpu_ms))
-        .child(info_row(
-            theme,
-            "Render Frame",
-            &format!("#{}", stats.render_seq),
-        ));
-
-    if let Some(pt) = stats.pt_frame_count {
-        body = body.child(info_row(theme, "PT Samples", &pt.to_string()));
-    }
-    if let Some(cpu) = stats.frame_stats.cpu.as_ref() {
+    if let Some(cpu) = state.latest_stats.frame_stats.cpu.as_ref() {
         body = body.child(info_row(
             theme,
             "CPU p50 / p99 / 1% Low",
@@ -706,64 +725,295 @@ fn build_overview_tab(theme: &Theme, state: &ProfilerState) -> ElementBox {
         ));
     }
 
-    if !state.cpu_history.is_empty() {
-        body = body.child(build_history_strip(theme, &state.cpu_history));
+    body = body.child(build_profiler_chart(theme, state, false));
+    body.child(build_selected_frame_detail(theme, state))
+}
+
+fn build_profiler_chart(theme: &Theme, state: &ProfilerState, editor_only: bool) -> ElementBox {
+    let count = state.history.len();
+    let max_ms = state
+        .history
+        .iter()
+        .map(|s| {
+            if editor_only {
+                s.editor.tick_ms
+            } else {
+                s.cpu_ms.max(s.gpu_ms.unwrap_or(0.0))
+            }
+        })
+        .fold(33.33_f32, f32::max)
+        .max(1.0);
+
+    let plot_h = 92.0_f32;
+    let budget_60_y = plot_h - ((16.67 / max_ms) * plot_h).clamp(2.0, plot_h - 2.0);
+    let budget_30_y = plot_h - ((33.33 / max_ms) * plot_h).clamp(2.0, plot_h - 2.0);
+
+    let mut cols_row = row()
+        .width(Length::Percent(100.0))
+        .height(Length::Px(plot_h))
+        .gap(1.0)
+        .align(Align::End);
+
+    if count == 0 {
+        cols_row = cols_row
+            .justify(Justify::Center)
+            .align(Align::Center)
+            .child(text(
+                theme.muted,
+                theme.font_size_small,
+                "Waiting for frame samples...",
+            ));
+    } else {
+        for (idx, sample) in state.history.iter().enumerate() {
+            let selected = state.selected_frame == Some(idx);
+            let primary_ms = if editor_only {
+                sample.editor.tick_ms
+            } else {
+                sample.cpu_ms
+            };
+            let secondary_ms = if editor_only {
+                sample.editor.ui_build_ms
+            } else {
+                sample.gpu_ms.unwrap_or(0.0)
+            };
+            let primary_h = ((primary_ms / max_ms) * (plot_h - 4.0)).clamp(2.0, plot_h - 2.0);
+            let secondary_h =
+                ((secondary_ms / max_ms) * (plot_h - 4.0)).clamp(0.0, primary_h.max(2.0));
+            let area_h = (primary_h - secondary_h - 2.0).max(0.0);
+
+            let line_color = if selected {
+                theme.text_strong
+            } else {
+                theme.accent
+            };
+            let primary_fill = theme.accent.with_alpha(if selected { 0.45 } else { 0.24 });
+            let secondary_fill = theme
+                .selection
+                .with_alpha(if selected { 0.85 } else { 0.55 });
+
+            let mut slot = col()
+                .key(("prof:frame_slot", idx as u64))
+                .grow(1.0)
+                .height(Length::Percent(100.0))
+                .justify(Justify::End)
+                .clickable()
+                .hover_bg(theme.row_hover)
+                .tooltip(format!(
+                    "#{} · CPU {:.2}ms · GPU {} · UI {:.2}ms",
+                    sample.render_seq,
+                    sample.cpu_ms,
+                    sample
+                        .gpu_ms
+                        .map(|g| format!("{g:.2}ms"))
+                        .unwrap_or_else(|| "n/a".to_string()),
+                    sample.editor.tick_ms
+                ));
+            if selected {
+                slot = slot.bg(theme.selection.with_alpha(0.35));
+            }
+            slot = slot.child(spacer()).child(
+                col()
+                    .width(Length::Percent(100.0))
+                    .height(Length::Px(2.0))
+                    .bg(line_color),
+            );
+            if area_h > 0.5 {
+                slot = slot.child(
+                    col()
+                        .width(Length::Percent(100.0))
+                        .height(Length::Px(area_h))
+                        .bg(primary_fill),
+                );
+            }
+            if secondary_h > 0.5 {
+                slot = slot.child(
+                    col()
+                        .width(Length::Percent(100.0))
+                        .height(Length::Px(secondary_h))
+                        .bg(secondary_fill),
+                );
+            }
+            cols_row = cols_row.child(slot);
+        }
     }
 
-    let mut pass_list = col()
+    let legend = if editor_only {
+        format!("Editor Tick (max {max_ms:.1}ms · 60fps @ {budget_60_y:.0}px)")
+    } else {
+        format!("CPU (line) + GPU (fill) · 60fps=16.7ms · 30fps=33.3ms (y={budget_30_y:.0}px)")
+    };
+
+    let mut header = row()
+        .width(Length::Percent(100.0))
+        .gap(6.0)
+        .align(Align::Center)
+        .child(text(theme.muted, theme.font_size_small, legend))
+        .child(spacer())
+        .child(button("prof:frame_prev", "< Prev"))
+        .child(button("prof:frame_next", "Next >"));
+    if state.selected_frame.is_some() {
+        header = header.child(button("prof:frame_live", "Resume Live"));
+    }
+
+    col()
+        .width(Length::Percent(100.0))
+        .pad(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .bg(theme.bg)
+        .border(1.0, theme.border_subtle)
+        .child(header)
+        .child(cols_row)
+}
+
+fn build_selected_frame_detail(theme: &Theme, state: &ProfilerState) -> ElementBox {
+    let Some(sample) = state.inspected_sample() else {
+        return text(
+            theme.muted,
+            theme.font_size_small,
+            "No frame data captured yet",
+        );
+    };
+
+    let header_label = if let Some(idx) = state.selected_frame {
+        format!(
+            "Selected Frame #{} (slot {}/{})",
+            sample.render_seq,
+            idx + 1,
+            state.history.len()
+        )
+    } else {
+        format!("Latest Frame #{}", sample.render_seq)
+    };
+    let gpu_str = sample
+        .gpu_ms
+        .map(|g| format!("{g:.2} ms"))
+        .unwrap_or_else(|| "n/a".to_string());
+
+    let mut detail = col()
         .width(Length::Percent(100.0))
         .grow(1.0)
         .gap(4.0)
-        .scrollable(true, false, Vec2::new(0.0, 240.0));
-    if let Some(gpu) = stats.gpu_timings.as_ref().filter(|g| g.supported) {
-        let total = gpu.frame_or_total_ms().max(0.001);
-        for pass in &gpu.passes {
-            let pct = ((pass.ms / total) * 100.0).clamp(0.0, 100.0);
-            pass_list = pass_list.child(info_row(
-                theme,
-                &pass.name,
-                &format!("{:.2} ms ({:.0}%)", pass.ms, pct),
-            ));
-        }
-    } else {
-        pass_list = pass_list.child(text(
+        .scrollable(true, false, Vec2::new(0.0, 220.0))
+        .child(info_row(
+            theme,
+            &header_label,
+            &format!(
+                "{:.0} FPS · CPU {:.2} ms · GPU {gpu_str} · UI {:.2} ms",
+                sample.fps, sample.cpu_ms, sample.editor.tick_ms
+            ),
+        ));
+
+    if let Some(pt) = sample.pt_frame_count {
+        detail = detail.child(info_row(theme, "PT Samples", &pt.to_string()));
+    }
+
+    let ed_total = sample.editor.tick_ms.max(0.001);
+    detail = detail
+        .child(text(
+            theme.muted,
+            theme.font_size_small,
+            format!(
+                "Editor UI Phases ({} nodes · {} cmds · {})",
+                sample.editor.ui_nodes,
+                sample.editor.draw_commands,
+                if sample.editor.idle_skipped {
+                    "idle-skipped"
+                } else {
+                    "rebuilt"
+                }
+            ),
+        ))
+        .child(build_metric_bar(
+            theme,
+            "ui_build",
+            sample.editor.ui_build_ms,
+            ed_total,
+        ))
+        .child(build_metric_bar(
+            theme,
+            "ui_layout",
+            sample.editor.ui_layout_ms,
+            ed_total,
+        ))
+        .child(build_metric_bar(
+            theme,
+            "ui_input",
+            sample.editor.ui_input_ms,
+            ed_total,
+        ))
+        .child(build_metric_bar(
+            theme,
+            "ui_draw_list",
+            sample.editor.ui_draw_list_ms,
+            ed_total,
+        ))
+        .child(build_metric_bar(
+            theme,
+            "bridge_submit",
+            sample.editor.bridge_submit_ms,
+            ed_total,
+        ));
+
+    detail = detail.child(text(theme.muted, theme.font_size_small, "GPU Passes"));
+    if sample.gpu_passes.is_empty() {
+        detail = detail.child(text(
             theme.muted,
             theme.font_size_small,
             "GPU timestamps unavailable",
         ));
+    } else {
+        let gpu_total = sample.gpu_ms.unwrap_or(1.0).max(0.001);
+        for pass in &sample.gpu_passes {
+            detail = detail.child(build_metric_bar(theme, &pass.name, pass.ms, gpu_total));
+        }
+        if sample.gpu_unmeasured_ms >= 0.05 {
+            detail = detail.child(build_metric_bar(
+                theme,
+                "unmeasured_gap",
+                sample.gpu_unmeasured_ms,
+                gpu_total,
+            ));
+        }
     }
-    body.child(text(theme.muted, theme.font_size_small, "GPU Passes"))
-        .child(pass_list)
+
+    detail
 }
 
-fn build_history_strip(theme: &Theme, history: &VecDeque<f32>) -> ElementBox {
-    let start = history.len().saturating_sub(32);
-    let max_ms = history
-        .iter()
-        .skip(start)
-        .copied()
-        .fold(16.67_f32, f32::max)
-        .max(1.0);
-    let mut bars = row()
+fn build_metric_bar(theme: &Theme, label_text: &str, ms: f32, total_ms: f32) -> ElementBox {
+    let pct = ((ms / total_ms) * 100.0).clamp(0.0, 100.0);
+    let fill_pct = pct.max(if ms > 0.0 { 2.0 } else { 0.0 });
+    row()
         .width(Length::Percent(100.0))
-        .height(Length::Px(36.0))
-        .pad(4.0)
-        .gap(2.0)
-        .align(Align::End)
+        .padding(Edges::symmetric(8.0, 3.0))
+        .gap(8.0)
         .radius(4.0)
-        .bg(theme.bg)
-        .border(1.0, theme.border_subtle);
-    for &ms in history.iter().skip(start) {
-        let h = ((ms / max_ms) * 28.0).clamp(2.0, 28.0);
-        bars = bars.child(
-            col()
+        .bg(theme.panel_alt)
+        .align(Align::Center)
+        .child(text(theme.text_soft, theme.font_size_small, label_text).width(Length::Px(130.0)))
+        .child(
+            row()
                 .grow(1.0)
-                .height(Length::Px(h))
-                .radius(1.0)
-                .bg(theme.accent),
-        );
-    }
-    bars
+                .height(Length::Px(8.0))
+                .radius(4.0)
+                .bg(theme.bg)
+                .child(
+                    col()
+                        .width(Length::Percent(fill_pct))
+                        .height(Length::Percent(100.0))
+                        .radius(4.0)
+                        .bg(theme.accent),
+                ),
+        )
+        .child(
+            text(
+                theme.text,
+                theme.font_size_small,
+                format!("{ms:.2} ms ({pct:.0}%)"),
+            )
+            .width(Length::Px(105.0))
+            .align_text_right(),
+        )
 }
 
 fn build_deeptrace_tab(theme: &Theme, state: &ProfilerState) -> ElementBox {
@@ -873,6 +1123,18 @@ const STATIC_PROFILER_ACTIONS: &[(&str, EditorCommand)] = &[
     ("prof:step_sim", EditorCommand::StepProjectFrame),
     ("prof:live", EditorCommand::ToggleProfilerLive),
     (
+        "prof:frame_prev",
+        EditorCommand::StepProfilerHistoryFrame(-1),
+    ),
+    (
+        "prof:frame_next",
+        EditorCommand::StepProfilerHistoryFrame(1),
+    ),
+    (
+        "prof:frame_live",
+        EditorCommand::SelectProfilerHistoryFrame(None),
+    ),
+    (
         "prof:tab_overview",
         EditorCommand::SetProfilerTab(ProfilerTab::Overview),
     ),
@@ -926,6 +1188,12 @@ pub fn handle_profiler_action(
             for frame in state.available_frames().into_iter().take(5) {
                 if *key == ("prof:dt_frame", frame).into_node_key() {
                     cmds.push(EditorCommand::SelectDeepTraceFrame(Some(frame)));
+                    return true;
+                }
+            }
+            for idx in 0..state.history.len() {
+                if *key == ("prof:frame_slot", idx as u64).into_node_key() {
+                    cmds.push(EditorCommand::SelectProfilerHistoryFrame(Some(idx)));
                     return true;
                 }
             }

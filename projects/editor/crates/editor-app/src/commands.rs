@@ -230,6 +230,8 @@ pub enum EditorCommand {
     StepProjectFrame,
     SetProfilerTab(ProfilerTab),
     ToggleProfilerLive,
+    SelectProfilerHistoryFrame(Option<usize>),
+    StepProfilerHistoryFrame(isize),
     ClearEditorHitches,
     ToggleDeepTrace,
     ClearDeepTrace,

@@ -371,6 +371,15 @@ impl EditorUiState {
                 EditorCommand::SetProfilerTab(tab) => self.profiler.tab = tab,
                 EditorCommand::ToggleProfilerLive => {
                     self.profiler.live = !self.profiler.live;
+                    if self.profiler.live {
+                        self.profiler.selected_frame = None;
+                    }
+                }
+                EditorCommand::SelectProfilerHistoryFrame(idx) => {
+                    self.profiler.select_history_frame(idx);
+                }
+                EditorCommand::StepProfilerHistoryFrame(delta) => {
+                    self.profiler.step_history_frame(delta);
                 }
                 EditorCommand::ClearEditorHitches => {
                     self.profiler.clear_editor_hitches();
