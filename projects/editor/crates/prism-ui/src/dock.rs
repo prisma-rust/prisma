@@ -728,11 +728,9 @@ impl WindowLayout {
                         .cloned()
                     {
                         self.focus_window(&tab.window_id);
-                        self.dock_drag = Some(DockDragState {
-                            container_id: cid,
+                        self.pending_tab_drag = Some(PendingTabDrag {
                             window_id: tab.window_id,
-                            grab_offset: input.pointer_pos - Vec2::new(rect.x, rect.y),
-                            hovered_target: None,
+                            origin: input.pointer_pos,
                         });
                     } else {
                         self.bring_container_to_front(cid);
@@ -836,7 +834,8 @@ impl WindowLayout {
                     win.rect.y = input.pointer_pos.y - drag.grab_offset.y;
                     win.clamp_to_bounds(workspace);
                 }
-                drag.hovered_target = self.hit_dock_target(drag.container_id, input.pointer_pos);
+                drag.hovered_target =
+                    self.hit_dock_target(drag.container_id, workspace, input.pointer_pos);
                 self.dock_drag = Some(drag);
             }
         }
@@ -1434,8 +1433,12 @@ impl WindowLayout {
     fn hit_dock_target(
         &self,
         dragged_container: ContainerId,
+        workspace: Rect,
         pointer: Vec2,
     ) -> Option<(DockAreaId, DockPosition, Rect)> {
+        if self.main_root.is_empty() && workspace.contains(pointer) {
+            return Some((DockAreaId(0), DockPosition::Tab, workspace));
+        }
         let dragged_area = self
             .floating
             .iter()
@@ -1451,75 +1454,109 @@ impl WindowLayout {
                 continue;
             }
             let r = area.rect;
-            let cx = r.x + r.w * 0.5;
-            let cy = r.y + r.h * 0.5;
-            let dx = (pointer.x - cx) / (r.w * 0.5).max(1.0);
-            let dy = (pointer.y - cy) / (r.h * 0.5).max(1.0);
-            let (pos, preview) = if dx.abs() < 0.3 && dy.abs() < 0.3 {
-                (DockPosition::Tab, r)
-            } else if dx.abs() > dy.abs() {
-                if dx < 0.0 {
-                    (DockPosition::Left, Rect::new(r.x, r.y, r.w * 0.5, r.h))
-                } else {
-                    (
-                        DockPosition::Right,
-                        Rect::new(r.x + r.w * 0.5, r.y, r.w * 0.5, r.h),
-                    )
+            for (zone_pos, zone_rect) in dock_compass_zones(r) {
+                if zone_rect.contains(pointer) {
+                    return Some((area.id, zone_pos, dock_preview_rect(r, zone_pos)));
                 }
-            } else if dy < 0.0 {
-                (DockPosition::Top, Rect::new(r.x, r.y, r.w, r.h * 0.5))
+            }
+
+            let edge_x = (r.w * 0.24).min(64.0);
+            let edge_y = (r.h * 0.24).min(64.0);
+            let pos = if pointer.x < r.x + edge_x {
+                DockPosition::Left
+            } else if pointer.x > r.x + r.w - edge_x {
+                DockPosition::Right
+            } else if pointer.y < r.y + edge_y {
+                DockPosition::Top
+            } else if pointer.y > r.y + r.h - edge_y {
+                DockPosition::Bottom
             } else {
-                (
-                    DockPosition::Bottom,
-                    Rect::new(r.x, r.y + r.h * 0.5, r.w, r.h * 0.5),
-                )
+                DockPosition::Tab
             };
-            return Some((area.id, pos, preview));
+            return Some((area.id, pos, dock_preview_rect(r, pos)));
         }
         None
     }
 }
 
-fn mount_dock_compass(ctx: &mut UiContext, theme: &Theme, target: Rect, active: DockPosition) {
+fn dock_preview_rect(r: Rect, pos: DockPosition) -> Rect {
+    match pos {
+        DockPosition::Tab => r,
+        DockPosition::Left => Rect::new(r.x, r.y, r.w * 0.5, r.h),
+        DockPosition::Right => Rect::new(r.x + r.w * 0.5, r.y, r.w * 0.5, r.h),
+        DockPosition::Top => Rect::new(r.x, r.y, r.w, r.h * 0.5),
+        DockPosition::Bottom => Rect::new(r.x, r.y + r.h * 0.5, r.w, r.h * 0.5),
+    }
+}
+
+fn dock_compass_zones(target: Rect) -> [(DockPosition, Rect); 5] {
     let cx = target.x + target.w * 0.5;
     let cy = target.y + target.h * 0.5;
-    let box_sz = 26.0;
-    let gap = 30.0;
-    let zones = [
-        (DockPosition::Tab, cx - box_sz * 0.5, cy - box_sz * 0.5),
+    let box_sz = 28.0;
+    let step = 32.0;
+    [
+        (
+            DockPosition::Tab,
+            Rect::new(cx - box_sz * 0.5, cy - box_sz * 0.5, box_sz, box_sz),
+        ),
         (
             DockPosition::Left,
-            cx - box_sz * 0.5 - gap,
-            cy - box_sz * 0.5,
+            Rect::new(cx - box_sz * 0.5 - step, cy - box_sz * 0.5, box_sz, box_sz),
         ),
         (
             DockPosition::Right,
-            cx - box_sz * 0.5 + gap,
-            cy - box_sz * 0.5,
+            Rect::new(cx - box_sz * 0.5 + step, cy - box_sz * 0.5, box_sz, box_sz),
         ),
         (
             DockPosition::Top,
-            cx - box_sz * 0.5,
-            cy - box_sz * 0.5 - gap,
+            Rect::new(cx - box_sz * 0.5, cy - box_sz * 0.5 - step, box_sz, box_sz),
         ),
         (
             DockPosition::Bottom,
-            cx - box_sz * 0.5,
-            cy - box_sz * 0.5 + gap,
+            Rect::new(cx - box_sz * 0.5, cy - box_sz * 0.5 + step, box_sz, box_sz),
         ),
-    ];
-    for (zone, x, y) in zones {
+    ]
+}
+
+fn mount_dock_compass(ctx: &mut UiContext, theme: &Theme, target: Rect, active: DockPosition) {
+    let cx = target.x + target.w * 0.5;
+    let cy = target.y + target.h * 0.5;
+    let backdrop_sz = 104.0;
+    ctx.mount(
+        ElementBox::default()
+            .absolute(cx - backdrop_sz * 0.5, cy - backdrop_sz * 0.5)
+            .size(Length::Px(backdrop_sz), Length::Px(backdrop_sz))
+            .radius(10.0)
+            .border(1.0, theme.border)
+            .bg(theme.chrome.with_alpha(0.75)),
+    );
+
+    for (zone, zrect) in dock_compass_zones(target) {
         let is_active = zone == active;
         let bg = if is_active {
             theme.accent
         } else {
-            theme.panel_raised.with_alpha(0.85)
+            theme.panel_raised.with_alpha(0.92)
+        };
+        let fg = if is_active {
+            theme.text_strong
+        } else {
+            theme.text_soft
+        };
+        let glyph = match zone {
+            DockPosition::Tab => "+",
+            DockPosition::Left => "<",
+            DockPosition::Right => ">",
+            DockPosition::Top => "^",
+            DockPosition::Bottom => "v",
         };
         ctx.mount(
-            ElementBox::default()
-                .absolute(x, y)
-                .size(Length::Px(box_sz), Length::Px(box_sz))
-                .radius(4.0)
+            row()
+                .absolute(zrect.x, zrect.y)
+                .size(Length::Px(zrect.w), Length::Px(zrect.h))
+                .radius(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
                 .border(
                     1.0,
                     if is_active {
@@ -1528,7 +1565,8 @@ fn mount_dock_compass(ctx: &mut UiContext, theme: &Theme, target: Rect, active: 
                         theme.border_strong
                     },
                 )
-                .bg(bg),
+                .bg(bg)
+                .child(text(fg, theme.font_size_small, glyph)),
         );
     }
 }
@@ -1910,6 +1948,86 @@ mod tests {
             .and_then(|d| d.hovered_target)
             .is_some());
 
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(500.0, 300.0),
+                primary_just_released: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(layout.floating.is_empty());
+        assert!(layout.main_root.contains_window(&"console".into()));
+    }
+
+    #[test]
+    fn dock_compass_boxes_hit_exact_zones_on_wide_area() {
+        let mut layout = WindowLayout::new();
+        layout.register_window(EditorWindowMeta::new("scene", "Scene"));
+        layout.register_window(EditorWindowMeta::new("console", "Console"));
+        let main_area = layout.alloc_area_id();
+        layout.main_root = DockNode::Area(DockArea::new(main_area, vec!["scene".into()]));
+        let cid =
+            layout.show_floating(&"console".into(), Rect::new(20.0, 20.0, 200.0, 160.0), true);
+
+        let mut tree = UiTree::new();
+        let theme = Theme::dark();
+        let workspace = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        tree.begin_frame();
+        {
+            let mut ctx = UiContext::new(&mut tree);
+            let root = ctx.mount(col().size(Length::Px(1000.0), Length::Px(600.0)));
+            let overlay = ctx.tree.overlay_root(Vec2::new(1000.0, 600.0));
+            ctx.with_parent(root, |ctx| {
+                layout.mount(ctx, overlay, &theme, workspace, &mut |_, _| {});
+            });
+        }
+        tree.compute_layout(Vec2::new(1000.0, 600.0));
+
+        for (expected_pos, zrect) in dock_compass_zones(workspace) {
+            let pt = Vec2::new(zrect.x + zrect.w * 0.5, zrect.y + zrect.h * 0.5);
+            let hit = layout.hit_dock_target(cid, workspace, pt);
+            assert_eq!(hit.map(|(_, pos, _)| pos), Some(expected_pos));
+        }
+    }
+
+    #[test]
+    fn dock_into_empty_main_root_uses_workspace_target() {
+        let mut layout = WindowLayout::new();
+        layout.register_window(EditorWindowMeta::new("console", "Console"));
+        layout.main_root = DockNode::Empty;
+        layout.show_floating(
+            &"console".into(),
+            Rect::new(100.0, 80.0, 320.0, 240.0),
+            true,
+        );
+        let workspace = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(260.0, 96.0),
+                primary_just_pressed: true,
+                primary_down: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        layout.step_input(
+            workspace,
+            &UiInput {
+                pointer_pos: Vec2::new(500.0, 300.0),
+                primary_down: true,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(layout
+            .dock_drag
+            .as_ref()
+            .and_then(|d| d.hovered_target)
+            .is_some());
         layout.step_input(
             workspace,
             &UiInput {
