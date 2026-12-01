@@ -242,7 +242,13 @@ impl EditorUiState {
                     self.i18n.locale = locale;
                     self.sync_all_window_titles();
                 }
-                EditorCommand::ToggleWindow(id) => self.window_layout.get_window(&id),
+                EditorCommand::ToggleWindow(id) => {
+                    if self.window_layout.is_window_open(&id) {
+                        self.window_layout.close_window(&id);
+                    } else {
+                        self.window_layout.get_window(&id);
+                    }
+                }
                 EditorCommand::OpenWindow(id) => {
                     if !self.window_layout.is_window_open(&id) {
                         self.window_layout.get_window(&id);

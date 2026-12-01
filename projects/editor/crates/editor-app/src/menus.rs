@@ -308,71 +308,71 @@ pub fn build_menus(
 pub fn menu_actions_to_commands(actions: Vec<MenuAction>) -> Vec<EditorCommand> {
     let mut cmds = Vec::new();
     for action in actions {
-        match action {
-            MenuAction::Command(command) => match command.as_str() {
-                "help.about" => cmds.push(EditorCommand::OpenAbout),
-                "window.reset_layout" | "view.reset_layout" | "view.layout.default" => {
-                    cmds.push(EditorCommand::ResetLayout);
-                }
-                "view.layout.wide" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Wide)),
-                "view.layout.tall" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Tall)),
-                "file.exit" => cmds.push(EditorCommand::RequestExit),
-                "file.build.player" => cmds.push(EditorCommand::BuildProjectBinary),
-                "file.build" | "file.build.profiles" => {
-                    cmds.push(EditorCommand::ToggleWindow(WindowId::from(
-                        "build_settings",
-                    )));
-                }
-                "edit.select_all" => cmds.push(EditorCommand::SelectAll),
-                "edit.duplicate" => cmds.push(EditorCommand::DuplicateSelected),
-                "edit.delete" => cmds.push(EditorCommand::DeleteSelected),
-                cmd_str if cmd_str.starts_with("window.") => {
-                    let id = &cmd_str["window.".len()..];
-                    cmds.push(EditorCommand::ToggleWindow(WindowId::from(id)));
-                }
-                cmd_str if cmd_str.starts_with("view.panel.") => {
-                    let id = &cmd_str["view.panel.".len()..];
-                    cmds.push(EditorCommand::ToggleWindow(WindowId::from(id)));
-                }
-                "view.lang.en-US" => cmds.push(EditorCommand::SetLocale(Locale::EnUs)),
-                "view.lang.zh-CN" => cmds.push(EditorCommand::SetLocale(Locale::ZhCn)),
-                "view.grid" => cmds.push(EditorCommand::ToggleGrid),
-                "view.gizmos" => cmds.push(EditorCommand::ToggleGizmos),
-                "view.stats_bar" => cmds.push(EditorCommand::ToggleToolbarStats),
-                "view.scale.auto" => cmds.push(EditorCommand::SetUiScale(None)),
-                cmd_str if cmd_str.starts_with("view.scale.") => {
-                    if let Ok(val) = cmd_str["view.scale.".len()..].parse::<f32>() {
-                        cmds.push(EditorCommand::SetUiScale(Some(val)));
-                    }
-                }
-                cmd_str if cmd_str.starts_with("view.theme.") => {
-                    let id = &cmd_str["view.theme.".len()..];
-                    if let Some(preset) = ThemePreset::ALL.iter().find(|p| p.id() == id) {
-                        cmds.push(EditorCommand::SetTheme(*preset));
-                    }
-                }
-                "scene.toggle_play" => cmds.push(EditorCommand::TogglePlay),
-                "scene.gizmo_translate" => {
-                    cmds.push(EditorCommand::SetGizmoMode(
-                        crate::state::GizmoMode::Translate,
-                    ));
-                }
-                "scene.gizmo_rotate" => {
-                    cmds.push(EditorCommand::SetGizmoMode(crate::state::GizmoMode::Rotate));
-                }
-                "scene.gizmo_scale" => {
-                    cmds.push(EditorCommand::SetGizmoMode(crate::state::GizmoMode::Scale));
-                }
-                "edit.undo" => cmds.push(EditorCommand::Undo),
-                "edit.redo" => cmds.push(EditorCommand::Redo),
-                other => log::debug!("editor: unhandled menu command '{other}'"),
-            },
-            MenuAction::Toggled { command, .. } => {
-                log::debug!("editor: menu toggle '{command}'");
-            }
+        let command = match action {
+            MenuAction::Command(command) => command,
+            MenuAction::Toggled { command, .. } => command,
             MenuAction::OpenChanged(open) => {
                 log::trace!("editor: open menu {open:?}");
+                continue;
             }
+        };
+        match command.as_str() {
+            "help.about" => cmds.push(EditorCommand::OpenAbout),
+            "window.reset_layout" | "view.reset_layout" | "view.layout.default" => {
+                cmds.push(EditorCommand::ResetLayout);
+            }
+            "view.layout.wide" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Wide)),
+            "view.layout.tall" => cmds.push(EditorCommand::SetLayout(LayoutPreset::Tall)),
+            "file.exit" => cmds.push(EditorCommand::RequestExit),
+            "file.build.player" => cmds.push(EditorCommand::BuildProjectBinary),
+            "file.build" | "file.build.profiles" => {
+                cmds.push(EditorCommand::ToggleWindow(WindowId::from(
+                    "build_settings",
+                )));
+            }
+            "edit.select_all" => cmds.push(EditorCommand::SelectAll),
+            "edit.duplicate" => cmds.push(EditorCommand::DuplicateSelected),
+            "edit.delete" => cmds.push(EditorCommand::DeleteSelected),
+            cmd_str if cmd_str.starts_with("window.") => {
+                let id = &cmd_str["window.".len()..];
+                cmds.push(EditorCommand::ToggleWindow(WindowId::from(id)));
+            }
+            cmd_str if cmd_str.starts_with("view.panel.") => {
+                let id = &cmd_str["view.panel.".len()..];
+                cmds.push(EditorCommand::ToggleWindow(WindowId::from(id)));
+            }
+            "view.lang.en-US" => cmds.push(EditorCommand::SetLocale(Locale::EnUs)),
+            "view.lang.zh-CN" => cmds.push(EditorCommand::SetLocale(Locale::ZhCn)),
+            "view.grid" => cmds.push(EditorCommand::ToggleGrid),
+            "view.gizmos" => cmds.push(EditorCommand::ToggleGizmos),
+            "view.stats_bar" => cmds.push(EditorCommand::ToggleToolbarStats),
+            "view.scale.auto" => cmds.push(EditorCommand::SetUiScale(None)),
+            cmd_str if cmd_str.starts_with("view.scale.") => {
+                if let Ok(val) = cmd_str["view.scale.".len()..].parse::<f32>() {
+                    cmds.push(EditorCommand::SetUiScale(Some(val)));
+                }
+            }
+            cmd_str if cmd_str.starts_with("view.theme.") => {
+                let id = &cmd_str["view.theme.".len()..];
+                if let Some(preset) = ThemePreset::ALL.iter().find(|p| p.id() == id) {
+                    cmds.push(EditorCommand::SetTheme(*preset));
+                }
+            }
+            "scene.toggle_play" => cmds.push(EditorCommand::TogglePlay),
+            "scene.gizmo_translate" => {
+                cmds.push(EditorCommand::SetGizmoMode(
+                    crate::state::GizmoMode::Translate,
+                ));
+            }
+            "scene.gizmo_rotate" => {
+                cmds.push(EditorCommand::SetGizmoMode(crate::state::GizmoMode::Rotate));
+            }
+            "scene.gizmo_scale" => {
+                cmds.push(EditorCommand::SetGizmoMode(crate::state::GizmoMode::Scale));
+            }
+            "edit.undo" => cmds.push(EditorCommand::Undo),
+            "edit.redo" => cmds.push(EditorCommand::Redo),
+            other => log::debug!("editor: unhandled menu command '{other}'"),
         }
     }
     cmds

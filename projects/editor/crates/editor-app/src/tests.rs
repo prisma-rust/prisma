@@ -495,3 +495,42 @@ fn dpi_scale_scales_screen_input_and_emitted_draw_commands() {
         2.0
     );
 }
+
+#[test]
+fn checkbox_menu_toggled_actions_apply_and_toggle_windows() {
+    let mut editor = EditorUiState::default();
+    editor.apply_menu_actions(vec![
+        MenuAction::Toggled {
+            command: "view.theme.light".into(),
+            value: true,
+        },
+        MenuAction::Toggled {
+            command: "view.lang.zh-CN".into(),
+            value: true,
+        },
+        MenuAction::Toggled {
+            command: "view.scale.1.5".into(),
+            value: true,
+        },
+        MenuAction::Toggled {
+            command: "view.stats_bar".into(),
+            value: false,
+        },
+        MenuAction::Toggled {
+            command: "window.profiler".into(),
+            value: true,
+        },
+    ]);
+
+    assert_eq!(editor.theme.preset(), ThemePreset::Light);
+    assert_eq!(editor.i18n.locale, Locale::ZhCn);
+    assert_eq!(editor.session.ui_scale_override, Some(1.5));
+    assert!(!editor.session.show_toolbar_stats);
+    assert!(editor.window_layout.is_window_open(&"profiler".into()));
+
+    editor.apply_menu_actions(vec![MenuAction::Toggled {
+        command: "window.profiler".into(),
+        value: false,
+    }]);
+    assert!(!editor.window_layout.is_window_open(&"profiler".into()));
+}
