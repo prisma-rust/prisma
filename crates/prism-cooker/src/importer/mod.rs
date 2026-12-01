@@ -1067,6 +1067,7 @@ impl GltfImporter {
                 occlusion_tex: tex_path(info.occlusion_texture),
                 alpha_mode: Some(info.alpha_mode.clone()),
                 alpha_cutoff: info.alpha_cutoff,
+                custom_params: Vec::new(),
             };
             assets.push(cook_gltf_material(&material, &mat_path)?);
         }
@@ -1094,6 +1095,7 @@ impl GltfImporter {
                 occlusion_tex: None,
                 alpha_mode: Some("Opaque".to_string()),
                 alpha_cutoff: None,
+                custom_params: Vec::new(),
             };
             assets.push(cook_gltf_material(&material, &plan.default_path)?);
         }
@@ -2253,6 +2255,9 @@ struct MaterialJson {
     /// Alpha comparison threshold for `Mask`. Absent means 0.5.
     #[serde(default)]
     alpha_cutoff: Option<f32>,
+    /// Optional custom shader parameters (`[[vk::binding(5, 0)]]`), up to 8 `vec4`s.
+    #[serde(default)]
+    custom_params: Vec<[f32; 4]>,
 }
 
 fn default_base_color() -> [f32; 4] {
@@ -2339,6 +2344,20 @@ impl MaterialImporter {
                     buf.extend_from_slice(&bytes[..len as usize]);
                 }
                 None => buf.push(0),
+            }
+        }
+
+        if !mat.custom_params.is_empty() {
+            let mut packed = [[0.0f32; 4]; 8];
+            for (dst, src) in packed.iter_mut().zip(mat.custom_params.iter()) {
+                *dst = *src;
+            }
+            if packed != [[0.0f32; 4]; 8] {
+                for vec4 in &packed {
+                    for c in vec4 {
+                        buf.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
             }
         }
 

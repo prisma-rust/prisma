@@ -418,6 +418,30 @@ pub fn render_thread_main(
             }
         }
 
+        if shared.take_graph_report_request() {
+            let mut report =
+                crate::render_graph_report::RenderGraphReport::from_snapshot_with_timings(
+                    &renderer.graph().snapshot(),
+                    packet.settings.to_report_settings(),
+                    frame_count,
+                    Some(&gpu_timings),
+                )
+                .with_stats(renderer.render_stats());
+            let draw_calls = renderer.draw_call_report(
+                &packet.draw_items,
+                &packet.sprite_items,
+                &packet.particle_items,
+            );
+            if !draw_calls.is_empty() {
+                report = report.with_draw_calls(draw_calls);
+            }
+            let history = renderer.gpu_history().to_vec();
+            if !history.is_empty() {
+                report = report.with_gpu_history(history);
+            }
+            shared.set_graph_report(report);
+        }
+
         if graph_report.is_enabled() {
             graph_report.maybe_write_with_timings(
                 &renderer.graph().snapshot(),

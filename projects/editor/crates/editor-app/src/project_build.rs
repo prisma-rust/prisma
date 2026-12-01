@@ -145,7 +145,7 @@ impl SdkLayout {
             .join(&self.manifest.deps_dir)
             .to_string_lossy()
             .replace('\\', "\\\\");
-        let mut rustflags = vec![format!("\"-L\""), format!("\"dependency={deps}\"")];
+        let mut rustflags = vec!["\"-L\"".to_string(), format!("\"dependency={deps}\"")];
         for (crate_name, rel_rlib) in &self.manifest.externs {
             let abs = self
                 .root

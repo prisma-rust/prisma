@@ -105,6 +105,14 @@ pub fn material(ui: &mut Ui, workspace: &mut Workspace, state: &mut UiState) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if let Some(map) = value.as_object_mut() {
+                if !map.contains_key("custom_params")
+                    && ui.button("+ Add custom_params (vec4[8])").clicked()
+                {
+                    map.insert(
+                        "custom_params".to_string(),
+                        serde_json::json!(vec![[0.0f32; 4]; 8]),
+                    );
+                }
                 let mut keys: Vec<String> = map.keys().cloned().collect();
                 keys.sort();
                 egui::Grid::new("material-grid")

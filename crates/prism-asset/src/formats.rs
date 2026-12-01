@@ -227,6 +227,8 @@ pub struct RmatInfo {
     pub alpha_mode: MaterialAlphaMode,
     /// Threshold used by [`MaterialAlphaMode::Mask`].
     pub alpha_cutoff: f32,
+    /// Optional custom shader parameter vectors (`[[vk::binding(5, 0)]]`).
+    pub custom_params: [[f32; 4]; 8],
 }
 
 pub fn decode_rmat(data: &[u8]) -> Option<RmatInfo> {
@@ -262,11 +264,21 @@ pub fn decode_rmat(data: &[u8]) -> Option<RmatInfo> {
             pos += 8;
         }
     }
+    let mut custom_params = [[0.0f32; 4]; 8];
+    if pos + 128 <= data.len() {
+        for vec4 in &mut custom_params {
+            for c in vec4.iter_mut() {
+                *c = f32::from_le_bytes(data[pos..pos + 4].try_into().ok()?);
+                pos += 4;
+            }
+        }
+    }
     Some(RmatInfo {
         scalars,
         texture_ids,
         alpha_mode,
         alpha_cutoff,
+        custom_params,
     })
 }
 

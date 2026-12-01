@@ -19,6 +19,7 @@
     "console": "Console",
     "game": "Game",
     "profiler": "Profiler",
+    "frame_debugger": "Frame Debugger",
     "lighting": "Lighting",
     "audio_mixer": "Audio Mixer",
     "animation": "Animation",

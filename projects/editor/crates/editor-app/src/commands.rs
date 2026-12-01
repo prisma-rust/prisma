@@ -5,9 +5,12 @@
 
 use serde_json::Value;
 
+use prism_app::MaterialOverride;
 use prism_ui::prelude::{Locale, ThemePreset, WindowId};
 
+use crate::frame_debugger::FrameDebuggerTab;
 use crate::inspector::FieldEdit;
+use crate::profiler::ProfilerTab;
 use crate::state::{EditorDocument, EditorEntity, GizmoMode};
 
 /// A document mutation that knows how to apply and revert itself.
@@ -220,4 +223,25 @@ pub enum EditorCommand {
     HotReloadCode,
     HotReloadAssets,
     HotReloadShaders,
+    ToggleProjectPause,
+    StepProjectFrame,
+    SetProfilerTab(ProfilerTab),
+    ToggleProfilerLive,
+    ToggleDeepTrace,
+    ClearDeepTrace,
+    SetDeepTraceFilter(String),
+    SelectDeepTraceFrame(Option<u64>),
+    ExportDeepTrace,
+    CaptureFrameDebugger,
+    SetFrameDebuggerTab(FrameDebuggerTab),
+    SelectDebuggerPass(Option<usize>),
+    SelectDebuggerDrawCall(Option<usize>),
+    StepDebuggerDrawCall(isize),
+    ToggleDebuggerDrawRange,
+    ToggleDebuggerPassBypass(String),
+    SetDebuggerMaterialOverride(Option<MaterialOverride>),
+    ToggleDebuggerFreezeTemporal,
+    ToggleDebuggerPessimisticBarrier,
+    ResetDebuggerOverrides,
+    TriggerPassDump,
 }

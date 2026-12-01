@@ -19,6 +19,7 @@ pub struct MaterialResolveData {
     pub alpha_mode: crate::managers::MaterialAlphaMode,
     pub alpha_cutoff: f32,
     pub textures: [Option<TextureUploadInput>; 5],
+    pub custom_params: [[f32; 4]; 8],
 }
 
 /// One entity GPU upload request (pure data, Send).
@@ -33,6 +34,8 @@ pub struct AssetResolveRequest {
     pub texture: Option<TextureUploadInput>,
     /// Optional custom fragment shader SPIR-V bytecode (`ShaderAsset`).
     pub shader: Option<Vec<u8>>,
+    /// Optional custom vertex shader SPIR-V bytecode (`ShaderAsset`).
+    pub vertex_shader: Option<Vec<u8>>,
 }
 
 /// One decided-to-release GPU resource (pure data, Send).

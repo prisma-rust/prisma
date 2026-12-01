@@ -295,8 +295,128 @@ pub(super) struct AssetActions {
     commit_rename: Option<(String, String)>,
     move_to_folder: Option<(String, String)>,
     create_subfolder: Option<String>,
+    create_shader: Option<String>,
 
     ping: Option<String>,
+}
+
+const CUSTOM_SHADER_TEMPLATE: &str = r#"import common;
+
+[[vk::binding(0, 0)]]
+ConstantBuffer<FrameUBO> frame;
+
+struct GpuMaterial
+{
+    float4 base_color;
+    float4 metallic_roughness_emissive;
+    uint   albedo_idx;
+    uint   normal_idx;
+    uint   metallic_roughness_idx;
+    uint   emissive_idx;
+    float4 transmission_factor;
+    float4 clearcoat;
+    uint   transmission_tex_idx;
+    uint   occlusion_idx;
+    float  normal_scale;
+    float  occlusion_strength;
+    float  alpha_cutoff;
+    uint   alpha_mode;
+    float2 alpha_pad;
+};
+[[vk::binding(1, 0)]]
+StructuredBuffer<GpuMaterial> materials;
+
+struct GpuCustomMaterial
+{
+    float4 params[8];
+};
+[[vk::binding(5, 0)]]
+StructuredBuffer<GpuCustomMaterial> customMaterials;
+
+[[vk::binding(0, 1)]]
+SamplerState globalSamplers[];
+
+[[vk::binding(1, 1)]]
+Texture2D bindlessSrvs[];
+
+struct PbrBindlessPush
+{
+    float4x4 model;
+    uint     material_slot;
+    uint     env_handle;
+    uint     debug_flags;
+    uint     bone_offset;
+    uint     skin_mode;
+    uint     instance_offset;
+    uint     instance_count;
+    uint     prev_draw_index;
+    uint     reactive_mask;
+    uint     splat_slot0;
+    uint     splat_slot1;
+    uint     splat_slot2;
+    uint     splat_slot3;
+    float    splat_tiling;
+    uint     gi_mode;
+    float    prt_leak_bias;
+};
+[[vk::push_constant]]
+PbrBindlessPush pc;
+
+struct SceneOutput
+{
+    float4 color           : SV_Target0;
+    float4 viewNormal      : SV_Target1;
+    float2 velocity        : SV_Target2;
+    float4 albedoRoughness : SV_Target3;
+};
+
+[shader("fragment")]
+SceneOutput fragmentMain(MeshVaryings in)
+{
+    GpuMaterial mat = materials[pc.material_slot];
+    GpuCustomMaterial custom = customMaterials[pc.material_slot];
+    float3 N = normalize(in.worldNormal);
+    float3 L = normalize(frame.lightDirection.xyz);
+    float ndotl = saturate(dot(N, L));
+    float pulse = 0.85 + 0.15 * sin(frame.time * 2.0 + custom.params[0].x);
+    float3 lit = mat.base_color.rgb * (0.2 + 0.8 * ndotl) * pulse;
+
+    SceneOutput out;
+    out.color = float4(lit, mat.base_color.a);
+    out.viewNormal = float4(mul((float3x3)frame.view, N) * 0.5 + 0.5, 0.0);
+    out.velocity = in.velocity;
+    out.albedoRoughness = float4(mat.base_color.rgb, mat.metallic_roughness_emissive.y);
+    return out;
+}
+"#;
+
+fn create_shader_template(workspace: &mut Workspace, folder: &str) -> Result<String, String> {
+    let Some(root) = workspace.project_root.as_ref() else {
+        return Err("no project root open".to_string());
+    };
+    let target_dir = if folder.is_empty() || folder == "assets" {
+        "assets/shaders".to_string()
+    } else {
+        folder.trim_end_matches('/').to_string()
+    };
+    let dir_fs = root.join(&target_dir);
+    std::fs::create_dir_all(&dir_fs).map_err(|err| err.to_string())?;
+    let mut index = 0usize;
+    let rel_path = loop {
+        let name = if index == 0 {
+            "custom_shader.slang".to_string()
+        } else {
+            format!("custom_shader_{index}.slang")
+        };
+        let candidate = format!("{target_dir}/{name}");
+        if !root.join(&candidate).exists() {
+            break candidate;
+        }
+        index += 1;
+    };
+    std::fs::write(root.join(&rel_path), CUSTOM_SHADER_TEMPLATE).map_err(|err| err.to_string())?;
+    workspace.refresh_assets();
+    Ok(rel_path)
 }
 
 pub(super) fn ping_asset(workspace: &mut Workspace, state: &mut UiState, path: &str) {
@@ -683,6 +803,10 @@ pub fn assets(ui: &mut Ui, workspace: &mut Workspace, state: &mut UiState) {
                                 actions.create_subfolder = Some(path.clone());
                                 ui.close();
                             }
+                            if ui.button("New Shader (.slang)").clicked() {
+                                actions.create_shader = Some(path.clone());
+                                ui.close();
+                            }
                             if ui.button(workspace.t("menu.copyPath")).clicked() {
                                 ui.ctx().copy_text(path.clone());
                                 state.status =
@@ -878,6 +1002,12 @@ pub fn assets(ui: &mut Ui, workspace: &mut Workspace, state: &mut UiState) {
                         if blank.clicked() {
                             state.clear_asset_selection();
                         }
+                        blank.context_menu(|ui| {
+                            if ui.button("New Shader (.slang)").clicked() {
+                                actions.create_shader = Some(folder.clone());
+                                ui.close();
+                            }
+                        });
                     }
                 });
         }
@@ -999,6 +1129,17 @@ pub fn assets(ui: &mut Ui, workspace: &mut Workspace, state: &mut UiState) {
             &hint,
             format!("{folder}/"),
         ));
+    }
+    if let Some(folder) = actions.create_shader {
+        match create_shader_template(workspace, &folder) {
+            Ok(path) => {
+                state.select_asset_only(path.clone());
+                state.status = format!("created shader template {path}");
+            }
+            Err(error) => {
+                state.status = format!("create shader failed: {error}");
+            }
+        }
     }
     if let Some(paths) = actions.delete {
         let mut assets = Vec::new();

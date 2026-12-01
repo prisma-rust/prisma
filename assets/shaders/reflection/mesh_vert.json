@@ -241,10 +241,54 @@
                                 ]
                             },
                             "binding": {"kind": "uniform", "offset": 368, "size": 64, "elementStride": 0}
+                        },
+                        {
+                            "name": "time",
+                            "type": {
+                                "kind": "scalar",
+                                "scalarType": "float32",
+                                "sizes": [
+                                    {"kind": "uniform", "value": 4, "alignment": 4}
+                                ]
+                            },
+                            "binding": {"kind": "uniform", "offset": 432, "size": 4, "elementStride": 0}
+                        },
+                        {
+                            "name": "deltaTime",
+                            "type": {
+                                "kind": "scalar",
+                                "scalarType": "float32",
+                                "sizes": [
+                                    {"kind": "uniform", "value": 4, "alignment": 4}
+                                ]
+                            },
+                            "binding": {"kind": "uniform", "offset": 436, "size": 4, "elementStride": 0}
+                        },
+                        {
+                            "name": "frameIndex",
+                            "type": {
+                                "kind": "scalar",
+                                "scalarType": "uint32",
+                                "sizes": [
+                                    {"kind": "uniform", "value": 4, "alignment": 4}
+                                ]
+                            },
+                            "binding": {"kind": "uniform", "offset": 440, "size": 4, "elementStride": 0}
+                        },
+                        {
+                            "name": "_pad4",
+                            "type": {
+                                "kind": "scalar",
+                                "scalarType": "float32",
+                                "sizes": [
+                                    {"kind": "uniform", "value": 4, "alignment": 4}
+                                ]
+                            },
+                            "binding": {"kind": "uniform", "offset": 444, "size": 4, "elementStride": 0}
                         }
                     ],
                     "sizes": [
-                        {"kind": "uniform", "value": 432, "alignment": 16}
+                        {"kind": "uniform", "value": 448, "alignment": 16}
                     ]
                 },
                 "containerVarLayout": {
@@ -486,13 +530,57 @@
                                     ]
                                 },
                                 "binding": {"kind": "uniform", "offset": 368, "size": 64, "elementStride": 0}
+                            },
+                            {
+                                "name": "time",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 432, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "deltaTime",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 436, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "frameIndex",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "uint32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 440, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "_pad4",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 444, "size": 4, "elementStride": 0}
                             }
                         ],
                         "sizes": [
-                            {"kind": "uniform", "value": 432, "alignment": 16}
+                            {"kind": "uniform", "value": 448, "alignment": 16}
                         ]
                     },
-                    "binding": {"kind": "uniform", "offset": 0, "size": 432, "elementStride": 0}
+                    "binding": {"kind": "uniform", "offset": 0, "size": 448, "elementStride": 0}
                 },
                 "sizes": [
                     {"kind": "descriptorTableSlot", "value": 1}
@@ -1163,10 +1251,54 @@
                                     ]
                                 },
                                 "binding": {"kind": "uniform", "offset": 368, "size": 64, "elementStride": 0}
+                            },
+                            {
+                                "name": "time",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 432, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "deltaTime",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 436, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "frameIndex",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "uint32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 440, "size": 4, "elementStride": 0}
+                            },
+                            {
+                                "name": "_pad4",
+                                "type": {
+                                    "kind": "scalar",
+                                    "scalarType": "float32",
+                                    "sizes": [
+                                        {"kind": "uniform", "value": 4, "alignment": 4}
+                                    ]
+                                },
+                                "binding": {"kind": "uniform", "offset": 444, "size": 4, "elementStride": 0}
                             }
                         ],
                         "sizes": [
-                            {"kind": "uniform", "value": 432, "alignment": 16}
+                            {"kind": "uniform", "value": 448, "alignment": 16}
                         ]
                     },
                     "containerVarLayout": {
@@ -1408,13 +1540,57 @@
                                         ]
                                     },
                                     "binding": {"kind": "uniform", "offset": 368, "size": 64, "elementStride": 0}
+                                },
+                                {
+                                    "name": "time",
+                                    "type": {
+                                        "kind": "scalar",
+                                        "scalarType": "float32",
+                                        "sizes": [
+                                            {"kind": "uniform", "value": 4, "alignment": 4}
+                                        ]
+                                    },
+                                    "binding": {"kind": "uniform", "offset": 432, "size": 4, "elementStride": 0}
+                                },
+                                {
+                                    "name": "deltaTime",
+                                    "type": {
+                                        "kind": "scalar",
+                                        "scalarType": "float32",
+                                        "sizes": [
+                                            {"kind": "uniform", "value": 4, "alignment": 4}
+                                        ]
+                                    },
+                                    "binding": {"kind": "uniform", "offset": 436, "size": 4, "elementStride": 0}
+                                },
+                                {
+                                    "name": "frameIndex",
+                                    "type": {
+                                        "kind": "scalar",
+                                        "scalarType": "uint32",
+                                        "sizes": [
+                                            {"kind": "uniform", "value": 4, "alignment": 4}
+                                        ]
+                                    },
+                                    "binding": {"kind": "uniform", "offset": 440, "size": 4, "elementStride": 0}
+                                },
+                                {
+                                    "name": "_pad4",
+                                    "type": {
+                                        "kind": "scalar",
+                                        "scalarType": "float32",
+                                        "sizes": [
+                                            {"kind": "uniform", "value": 4, "alignment": 4}
+                                        ]
+                                    },
+                                    "binding": {"kind": "uniform", "offset": 444, "size": 4, "elementStride": 0}
                                 }
                             ],
                             "sizes": [
-                                {"kind": "uniform", "value": 432, "alignment": 16}
+                                {"kind": "uniform", "value": 448, "alignment": 16}
                             ]
                         },
-                        "binding": {"kind": "uniform", "offset": 0, "size": 432, "elementStride": 0}
+                        "binding": {"kind": "uniform", "offset": 0, "size": 448, "elementStride": 0}
                     },
                     "sizes": [
                         {"kind": "descriptorTableSlot", "value": 1}

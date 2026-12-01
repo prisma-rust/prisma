@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -30,6 +30,18 @@ static TEST_FORCE: AtomicBool = AtomicBool::new(false);
 
 /// Set once the summary has been printed; recording stops afterwards.
 static CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Runtime DeepTrace capture toggle (independent of the startup trace window).
+static LIVE_TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Current frame index attached to live DeepTrace spans.
+static TRACE_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic numeric thread id generator for DeepTrace spans.
+static NEXT_THREAD_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Hard cap for buffered live DeepTrace spans so an un-drained collector stays bounded.
+const MAX_LIVE_SPANS: usize = 16_384;
 
 /// Hard cap so a long-running host never grows the table without bound.
 const MAX_RECORDS: usize = 4096;
@@ -51,17 +63,43 @@ struct Record {
     detail: String,
 }
 
+/// One captured CPU span from runtime DeepTrace mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceSpan {
+    pub frame: u64,
+    pub thread_id: u64,
+    pub thread_name: String,
+    pub name: &'static str,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    pub depth: u16,
+    pub detail: String,
+}
+
 static RECORDS: OnceLock<Mutex<Vec<Record>>> = OnceLock::new();
+static LIVE_SPANS: OnceLock<Mutex<Vec<TraceSpan>>> = OnceLock::new();
 
 /// Occurrence count per name, used by [`REPEAT_LIMIT`].
 static SEEN: OnceLock<Mutex<HashMap<&'static str, u32>>> = OnceLock::new();
 
 thread_local! {
     static DEPTH: Cell<u16> = const { Cell::new(0) };
+    static THREAD_META: (u64, String) = {
+        let id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
+        let name = std::thread::current()
+            .name()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("thread-{id}"));
+        (id, name)
+    };
 }
 
 fn records() -> &'static Mutex<Vec<Record>> {
     RECORDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn live_spans() -> &'static Mutex<Vec<TraceSpan>> {
+    LIVE_SPANS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn seen() -> &'static Mutex<HashMap<&'static str, u32>> {
@@ -102,6 +140,105 @@ pub fn enabled() -> bool {
         return false;
     }
     true
+}
+
+/// Enable or disable runtime DeepTrace span capture.
+pub fn set_live_trace_enabled(enabled: bool) {
+    LIVE_TRACE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether runtime DeepTrace span capture is currently enabled.
+pub fn is_live_trace_enabled() -> bool {
+    LIVE_TRACE_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Set the frame number stamped onto subsequent DeepTrace spans.
+pub fn set_trace_frame(frame: u64) {
+    TRACE_FRAME.store(frame, Ordering::Relaxed);
+}
+
+/// Read the current DeepTrace frame number.
+pub fn current_trace_frame() -> u64 {
+    TRACE_FRAME.load(Ordering::Relaxed)
+}
+
+/// Drain all buffered DeepTrace spans collected since the last drain.
+pub fn drain_live_spans() -> Vec<TraceSpan> {
+    let Ok(mut table) = live_spans().lock() else {
+        return Vec::new();
+    };
+    std::mem::take(&mut *table)
+}
+
+/// Discard any buffered DeepTrace spans.
+pub fn clear_live_spans() {
+    if let Ok(mut table) = live_spans().lock() {
+        table.clear();
+    }
+}
+
+fn push_live(name: &'static str, start_ms: f64, duration_ms: f64, depth: u16, detail: String) {
+    let Ok(mut table) = live_spans().lock() else {
+        return;
+    };
+    if table.len() >= MAX_LIVE_SPANS {
+        let drop_count = MAX_LIVE_SPANS / 4;
+        table.drain(..drop_count);
+    }
+    let (thread_id, thread_name) = THREAD_META.with(|meta| meta.clone());
+    table.push(TraceSpan {
+        frame: TRACE_FRAME.load(Ordering::Relaxed),
+        thread_id,
+        thread_name,
+        name,
+        start_ms,
+        duration_ms,
+        depth,
+        detail,
+    });
+}
+
+/// Format captured DeepTrace spans as a Chrome Trace Event JSON string (`chrome://tracing` / Perfetto).
+pub fn live_spans_to_chrome_json(spans: &[TraceSpan]) -> String {
+    let mut seen_threads: HashMap<u64, &str> = HashMap::new();
+    for s in spans {
+        seen_threads
+            .entry(s.thread_id)
+            .or_insert(s.thread_name.as_str());
+    }
+    let mut events = Vec::with_capacity(seen_threads.len() + spans.len());
+    for (tid, tname) in seen_threads {
+        events.push(serde_json::json!({
+            "name": "thread_name",
+            "ph": "M",
+            "pid": 1,
+            "tid": tid,
+            "args": { "name": tname }
+        }));
+    }
+    for s in spans {
+        let ts_us = (s.start_ms * 1000.0).max(0.0);
+        let dur_us = (s.duration_ms * 1000.0).max(0.0);
+        events.push(serde_json::json!({
+            "name": s.name,
+            "cat": "prisma",
+            "ph": "X",
+            "ts": ts_us,
+            "dur": dur_us,
+            "pid": 1,
+            "tid": s.thread_id,
+            "args": {
+                "frame": s.frame,
+                "depth": s.depth,
+                "detail": s.detail,
+            }
+        }));
+    }
+    serde_json::json!({
+        "traceEvents": events,
+        "displayTimeUnit": "ms"
+    })
+    .to_string()
 }
 
 /// Fix the time origin. Call from `main` so spans measure from process start.
@@ -200,14 +337,16 @@ pub struct Span {
     detail: String,
     /// Tracing is on: the guard owns one level of indentation.
     nesting: bool,
-    /// This occurrence is inside the repeat budget and gets recorded.
-    record: bool,
+    /// This occurrence is inside the startup repeat budget and gets recorded.
+    record_startup: bool,
+    /// Runtime DeepTrace capture is active for this span.
+    record_live: bool,
 }
 
 impl Span {
     /// Attach extra context (counts, sizes) printed with the duration.
     pub fn detail(&mut self, detail: impl Into<String>) {
-        if self.record {
+        if self.record_startup || self.record_live {
             self.detail = detail.into();
         }
     }
@@ -218,19 +357,32 @@ impl Drop for Span {
         if self.nesting {
             DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
         }
-        if !self.record {
+        if !self.record_startup && !self.record_live {
             return;
         }
         let duration_ms = self.start.elapsed().as_secs_f64() * 1000.0;
-        let detail = suffix(&self.detail);
-        emit(self.name, self.start_ms, duration_ms, self.depth, &detail);
-        push(self.name, self.start_ms, duration_ms, self.depth, detail);
+        if self.record_startup {
+            let detail = suffix(&self.detail);
+            emit(self.name, self.start_ms, duration_ms, self.depth, &detail);
+            push(self.name, self.start_ms, duration_ms, self.depth, detail);
+        }
+        if self.record_live {
+            push_live(
+                self.name,
+                self.start_ms,
+                duration_ms,
+                self.depth,
+                self.detail.clone(),
+            );
+        }
     }
 }
 
 /// Start measuring a region. Dropping the returned guard logs its duration.
 pub fn span(name: &'static str) -> Span {
-    let nesting = enabled();
+    let startup_active = enabled();
+    let live_active = is_live_trace_enabled();
+    let nesting = startup_active || live_active;
     let depth = DEPTH.with(|depth| {
         let current = depth.get();
         if nesting {
@@ -238,15 +390,16 @@ pub fn span(name: &'static str) -> Span {
         }
         current
     });
-    let record = nesting && admit(name);
+    let record_startup = startup_active && admit(name);
     Span {
         name,
         start: Instant::now(),
-        start_ms: now_ms(),
+        start_ms: if nesting { now_ms() } else { 0.0 },
         depth,
         detail: String::new(),
         nesting,
-        record,
+        record_startup,
+        record_live: live_active,
     }
 }
 
@@ -354,5 +507,39 @@ mod tests {
         let first = now_ms();
         let second = now_ms();
         assert!(second >= first);
+    }
+
+    #[test]
+    fn live_trace_captures_nested_spans_and_formats_chrome_json() {
+        let _guard = lock();
+        reset();
+        CLOSED.store(true, Ordering::Relaxed);
+        clear_live_spans();
+        set_trace_frame(42);
+        set_live_trace_enabled(true);
+        {
+            let mut root = span("deeptrace::frame");
+            root.detail("items=12");
+            let _child = span("deeptrace::cull");
+        }
+        set_live_trace_enabled(false);
+        let spans = drain_live_spans();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].name, "deeptrace::cull");
+        assert_eq!(spans[0].depth, 1);
+        assert_eq!(spans[0].frame, 42);
+        assert_eq!(spans[1].name, "deeptrace::frame");
+        assert_eq!(spans[1].depth, 0);
+        assert_eq!(spans[1].detail, "items=12");
+
+        let json_str = live_spans_to_chrome_json(&spans);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid chrome json");
+        let events = parsed["traceEvents"].as_array().expect("traceEvents array");
+        assert!(events
+            .iter()
+            .any(|e| e["name"] == "deeptrace::frame" && e["ph"] == "X"));
+        assert!(events
+            .iter()
+            .any(|e| e["name"] == "thread_name" && e["ph"] == "M"));
     }
 }

@@ -103,7 +103,7 @@ pub use physics_runner::{
 #[cfg(feature = "audio")]
 pub mod one_shot;
 pub mod plugin;
-mod render_graph_report;
+pub mod render_graph_report;
 mod render_runner;
 mod render_shared;
 #[cfg(feature = "audio")]
@@ -129,9 +129,13 @@ pub use plugin::{
 };
 pub use prism_engine::ecs::World;
 pub use prism_engine::render_settings::{MobileUpscaler, RenderSettings};
+pub use prism_engine::SimulationControl;
 pub use prism_platform::{
     current_platform, is_android, is_desktop, is_mobile, PlatformWindow, TargetPlatform,
 };
+pub use prism_render::frame_stats::{FrameStatsSummary, SeriesSummary};
+pub use prism_render::gpu_timer::{GpuTimings, PassTiming};
+pub use prism_render::render_debug::{MaterialOverride, RenderDebugControl};
 pub use render_shared::{FrameImage, RenderShared, RenderStats};
 
 /// Platform handle needed for user project Android entry; specific window lib type encapsulated by app layer.

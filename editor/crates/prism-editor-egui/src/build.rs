@@ -20,6 +20,179 @@ use crate::diagnostics::{parse_cargo_line, Diagnostic, MAX_DIAGNOSTICS};
 use prism_editor_core::build::{copy_artifacts, plan_build, BuildPlan};
 use prism_editor_core::settings::ProjectSettings;
 
+#[derive(Debug)]
+struct BuildCommand {
+    program: String,
+    args: Vec<String>,
+}
+
+impl std::ops::Deref for BuildCommand {
+    type Target = [String];
+
+    fn deref(&self) -> &Self::Target {
+        &self.args
+    }
+}
+
+impl BuildCommand {
+    fn cargo(args: Vec<String>) -> Self {
+        Self {
+            program: "cargo".to_string(),
+            args,
+        }
+    }
+}
+
+fn find_slangc(root: &Path) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("SLANGC") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let exe_name = if cfg!(windows) {
+        "slangc.exe"
+    } else {
+        "slangc"
+    };
+    for ancestor in root.ancestors() {
+        let candidate = ancestor.join(".local/tools/slang/bin").join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn shader_include_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let local_shaders = root.join("assets/shaders");
+    if local_shaders.is_dir() {
+        dirs.push(local_shaders);
+    }
+    for ancestor in root.ancestors() {
+        let builtin = ancestor.join("assets/shaders/slang");
+        if builtin.is_dir() {
+            dirs.push(builtin);
+            break;
+        }
+    }
+    dirs
+}
+
+#[derive(Clone, Copy)]
+enum ShaderStageKind {
+    Vertex,
+    Fragment,
+}
+
+fn collect_dirty_custom_shaders(root: &Path) -> Vec<(PathBuf, PathBuf, ShaderStageKind)> {
+    let shaders_dir = root.join("assets/shaders");
+    if !shaders_dir.is_dir() {
+        return Vec::new();
+    }
+    let builtin_dir = shaders_dir.join("slang");
+    let mut stack = vec![shaders_dir];
+    let mut dirty = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path != builtin_dir {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("slang") {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let src_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            for (entry_name, suffix, stage) in [
+                ("vertexMain", "vert.spv", ShaderStageKind::Vertex),
+                ("fragmentMain", "frag.spv", ShaderStageKind::Fragment),
+            ] {
+                if !source.contains(entry_name) {
+                    continue;
+                }
+                let spv_path = path.with_file_name(format!("{stem}.{suffix}"));
+                let spv_mtime = std::fs::metadata(&spv_path).and_then(|m| m.modified()).ok();
+                let needs_compile = match (src_mtime, spv_mtime) {
+                    (Some(s), Some(p)) => s > p,
+                    _ => true,
+                };
+                if needs_compile {
+                    dirty.push((path.clone(), spv_path, stage));
+                }
+            }
+        }
+    }
+    dirty.sort_by(|a, b| a.1.cmp(&b.1));
+    dirty
+}
+
+fn custom_shader_compile_commands(root: &Path) -> Result<Vec<BuildCommand>, String> {
+    let dirty = collect_dirty_custom_shaders(root);
+    if dirty.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slangc = find_slangc(root).ok_or_else(|| {
+        "slangc not found; install Slang 2026.21+ in .local/tools/slang/bin or set SLANGC"
+            .to_string()
+    })?;
+    let slangc_str = slangc.display().to_string();
+    let includes = shader_include_dirs(root);
+    let mut commands = Vec::with_capacity(dirty.len());
+    for (src, dst, stage) in dirty {
+        let (entry, stage_name) = match stage {
+            ShaderStageKind::Vertex => ("vertexMain", "vertex"),
+            ShaderStageKind::Fragment => ("fragmentMain", "fragment"),
+        };
+        let mut args = vec![
+            src.display().to_string(),
+            "-profile".to_string(),
+            "spirv_1_4".to_string(),
+            "-target".to_string(),
+            "spirv".to_string(),
+            "-entry".to_string(),
+            entry.to_string(),
+            "-stage".to_string(),
+            stage_name.to_string(),
+            "-fvk-use-entrypoint-name".to_string(),
+        ];
+        for inc in &includes {
+            args.push("-I".to_string());
+            args.push(inc.display().to_string());
+        }
+        args.push("-o".to_string());
+        args.push(dst.display().to_string());
+        commands.push(BuildCommand {
+            program: slangc_str.clone(),
+            args,
+        });
+    }
+    Ok(commands)
+}
+
 /// One build task.
 pub struct BuildJob {
     rx: Receiver<String>,
@@ -142,8 +315,8 @@ impl BuildKind {
 
     /// cargo commands this task executes sequentially. Player build first refreshes `scenes.pak`,
     /// otherwise runs scene from previous cook.
-    fn commands(&self, root: &Path) -> Result<Vec<Vec<String>>, String> {
-        let pipeline_with = |features: &[&str], extra: &[&str]| -> Result<Vec<String>, String> {
+    fn commands(&self, root: &Path) -> Result<Vec<BuildCommand>, String> {
+        let pipeline_with = |features: &[&str], extra: &[&str]| -> Result<BuildCommand, String> {
             let manifest = pipeline_manifest_path(root)
                 .ok_or_else(|| "cannot find prism-build-pipeline workspace".to_string())?;
             let mut args = vec![
@@ -159,30 +332,34 @@ impl BuildKind {
             }
             args.push("--".to_string());
             args.extend(extra.iter().map(|arg| arg.to_string()));
-            Ok(args)
+            Ok(BuildCommand::cargo(args))
         };
         let pipeline = |extra: &[&str]| pipeline_with(&[], extra);
-        let player_commands = || -> Result<Vec<Vec<String>>, String> {
+        let player_commands = || -> Result<Vec<BuildCommand>, String> {
             Ok(player_plan(root)
                 .steps
                 .into_iter()
-                .map(|step| step.args)
+                .map(|step| BuildCommand::cargo(step.args))
                 .collect())
         };
         Ok(match self {
-            BuildKind::ScenePack => vec![pipeline(&["build-scenes"])?],
+            BuildKind::ScenePack => {
+                let mut cmds = custom_shader_compile_commands(root)?;
+                cmds.push(pipeline(&["build-scenes"])?);
+                cmds
+            }
             BuildKind::Cook(path) => vec![pipeline(&["cook", &path.display().to_string()])?],
             BuildKind::Player | BuildKind::PlayerRun => player_commands()?,
-            BuildKind::Clean => vec![vec![
+            BuildKind::Clean => vec![BuildCommand::cargo(vec![
                 "clean".to_string(),
                 "--manifest-path".to_string(),
                 game_manifest_path(root).display().to_string(),
-            ]],
-            BuildKind::CleanEngine => vec![vec![
+            ])],
+            BuildKind::CleanEngine => vec![BuildCommand::cargo(vec![
                 "clean".to_string(),
                 "--manifest-path".to_string(),
                 root.join("Cargo.toml").display().to_string(),
-            ]],
+            ])],
             BuildKind::BakeGi {
                 output,
                 rays,
@@ -313,22 +490,23 @@ impl BuildJob {
                     return;
                 }
             };
-            for args in commands {
+            for step in commands {
                 if worker_cancel.load(Ordering::Relaxed) {
                     let _ = tx.send("── cancelled ──".to_string());
                     return;
                 }
-                let _ = tx.send(format!("$ cargo {}", args.join(" ")));
-                let mut command = std::process::Command::new("cargo");
+                let args = &step.args;
+                let _ = tx.send(format!("$ {} {}", step.program, args.join(" ")));
+                let mut command = std::process::Command::new(&step.program);
                 command
-                    .args(&args)
+                    .args(args)
                     .current_dir(&root)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
                 let mut child: Child = match command.spawn() {
                     Ok(child) => child,
                     Err(error) => {
-                        let _ = tx.send(format!("failed to spawn cargo: {error}"));
+                        let _ = tx.send(format!("failed to spawn {}: {error}", step.program));
                         worker_failed.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -657,7 +835,7 @@ mod tests {
         let repo = repo_root();
         let root = project_root("manifest", "profile = debug");
         assert_eq!(
-            BuildKind::Player.commands(&root).unwrap()[0],
+            BuildKind::Player.commands(&root).unwrap()[0].args,
             vec![
                 "build".to_string(),
                 "--manifest-path".to_string(),
@@ -727,7 +905,12 @@ output_dir = build/win",
     fn clean_targets_differ_between_player_and_engine() {
         let repo = repo_root();
         assert_eq!(
-            BuildKind::Clean.commands(&repo).unwrap(),
+            BuildKind::Clean
+                .commands(&repo)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.args)
+                .collect::<Vec<_>>(),
             vec![vec![
                 "clean".to_string(),
                 "--manifest-path".to_string(),
@@ -737,13 +920,35 @@ output_dir = build/win",
             ]]
         );
         assert_eq!(
-            BuildKind::CleanEngine.commands(&repo).unwrap(),
+            BuildKind::CleanEngine
+                .commands(&repo)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.args)
+                .collect::<Vec<_>>(),
             vec![vec![
                 "clean".to_string(),
                 "--manifest-path".to_string(),
                 repo.join("Cargo.toml").display().to_string()
             ]]
         );
+    }
+
+    #[test]
+    fn custom_slang_queues_compile_before_scene_pack() {
+        let root = project_root("custom-slang", "profile = debug");
+        let shaders = root.join("assets/shaders");
+        std::fs::create_dir_all(&shaders).unwrap();
+        std::fs::write(
+            shaders.join("demo.slang"),
+            "[shader(\"fragment\")] float4 fragmentMain() : SV_Target0 { return float4(1); }",
+        )
+        .unwrap();
+        let dirty = collect_dirty_custom_shaders(&root);
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].0, shaders.join("demo.slang"));
+        assert_eq!(dirty[0].1, shaders.join("demo.frag.spv"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -30,6 +30,8 @@ use prism_render::asset_bridge::{AssetResolveRequest, AssetResolveResult};
 use prism_render::external_overlay::OverlayMessage;
 use prism_render::frame_stats::FrameStatsSummary;
 use prism_render::gpu_timer::GpuTimings;
+use prism_render::render_debug::RenderDebugControl;
+use prism_render::render_graph_report::RenderGraphReport;
 use prism_render::GraphRenderer;
 
 /// Process startup baseline timestamp, only for startup diagnostic print.
@@ -111,6 +113,10 @@ pub struct RenderShared {
     pub frame_requested: AtomicBool,
     /// Latest offscreen frame read back (render thread -> main thread).
     pub frame: Mutex<Option<FrameImage>>,
+    /// Host (editor) requests a live `RenderGraphReport` snapshot on the next rendered frame.
+    pub graph_report_requested: AtomicBool,
+    /// Latest `RenderGraphReport` snapshot captured by the render thread.
+    pub graph_report: Mutex<Option<RenderGraphReport>>,
     /// The render thread finished building the renderer and warming up.
     ///
     /// The main thread keeps the window hidden until this is set, so startup
@@ -146,6 +152,8 @@ impl RenderShared {
             render_failure: Mutex::new(None),
             frame_requested: AtomicBool::new(false),
             frame: Mutex::new(None),
+            graph_report_requested: AtomicBool::new(false),
+            graph_report: Mutex::new(None),
             renderer_ready: AtomicBool::new(false),
         });
         (shared, running)
@@ -319,6 +327,46 @@ impl RenderShared {
     /// Read current error read-only (no consume), for host polling display.
     pub fn read_render_failure(&self) -> Option<String> {
         self.render_failure.lock().unwrap().clone()
+    }
+
+    /// Request a live [`RenderGraphReport`] snapshot on the next rendered frame.
+    pub fn request_graph_report(&self) {
+        self.graph_report_requested.store(true, Ordering::Relaxed);
+        self.packet_ready.notify_one();
+    }
+
+    /// Take and clear the pending graph report request flag (render thread).
+    pub fn take_graph_report_request(&self) -> bool {
+        self.graph_report_requested.swap(false, Ordering::Relaxed)
+    }
+
+    /// Publish the latest [`RenderGraphReport`] snapshot (render thread -> main thread).
+    pub fn set_graph_report(&self, report: RenderGraphReport) {
+        *self.graph_report.lock().unwrap() = Some(report);
+    }
+
+    /// Read the latest [`RenderGraphReport`] snapshot captured by the render thread.
+    pub fn read_graph_report(&self) -> Option<RenderGraphReport> {
+        self.graph_report.lock().unwrap().clone()
+    }
+
+    /// Apply a [`RenderDebugControl`] configuration on the render thread.
+    pub fn set_render_debug_control(&self, control: RenderDebugControl) {
+        self.send_renderer_message(Box::new(move |renderer| {
+            *renderer.debug_control_mut() = control;
+        }));
+    }
+
+    /// Configure a one-shot pass attachment dump on the render thread.
+    pub fn request_pass_dump(
+        &self,
+        dir: std::path::PathBuf,
+        target_frame: u64,
+        filter: Option<Vec<String>>,
+    ) {
+        self.send_renderer_message(Box::new(move |renderer| {
+            renderer.configure_pass_dump(dir, target_frame, filter);
+        }));
     }
 }
 

@@ -154,6 +154,12 @@ struct OutlinePush {
 ///   set 2 - IBL resources (3 combined image samplers: env, irradiance, prefiltered)
 ///   set 3 - shadow map (SAMPLED_IMAGE + comparison SAMPLER)
 ///   set 4 - previous-frame GTAO R8 visibility texture (combined image sampler)
+#[derive(Clone, PartialEq, Eq)]
+struct CustomShaderProgram {
+    vert: Option<Vec<u8>>,
+    frag: Option<Vec<u8>>,
+}
+
 pub struct ForwardPass {
     /// High dynamic range intermediate color format (the ForwardPass no longer targets the
     /// swapchain directly; PostPass tonemaps HDR -> swapchain).
@@ -237,8 +243,8 @@ pub struct ForwardPass {
         (Option<crate::ShaderHandle>, DrawState, bool, bool),
         GraphicsPipeline,
     >,
-    /// Registered custom fragment shader SPIR-V bytecodes, indexed by `ShaderHandle.0`.
-    custom_shaders: Vec<Vec<u8>>,
+    /// Registered custom shader programs (optional vertex + fragment SPIR-V), indexed by `ShaderHandle.0`.
+    custom_shaders: Vec<CustomShaderProgram>,
     /// Content-hash deduplication map for `custom_shaders`.
     custom_shader_hashes: std::collections::HashMap<u64, crate::ShaderHandle>,
     /// Selected-outline reverse shell pipeline (#487): reads only set 0 frame UBO, fragment outputs solid color.
@@ -396,18 +402,39 @@ impl ForwardPass {
 
     /// Register a custom fragment shader SPIR-V module, deduplicating identical bytecodes.
     pub fn register_custom_shader(&mut self, spv: Vec<u8>) -> crate::ShaderHandle {
+        self.register_shader_program(None, Some(spv))
+    }
+
+    /// Register a custom shader program (optional vertex + optional fragment SPIR-V), deduplicating identical pairs.
+    pub fn register_shader_program(
+        &mut self,
+        vert_spv: Option<Vec<u8>>,
+        frag_spv: Option<Vec<u8>>,
+    ) -> crate::ShaderHandle {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in &spv {
-            hash ^= b as u64;
+        let mut mix_opt = |tag: u8, bytes: &Option<Vec<u8>>| {
+            hash ^= tag as u64;
             hash = hash.wrapping_mul(0x1000_0000_01b3);
-        }
+            if let Some(spv) = bytes {
+                for &b in spv {
+                    hash ^= b as u64;
+                    hash = hash.wrapping_mul(0x1000_0000_01b3);
+                }
+            }
+        };
+        mix_opt(1, &vert_spv);
+        mix_opt(2, &frag_spv);
+        let program = CustomShaderProgram {
+            vert: vert_spv,
+            frag: frag_spv,
+        };
         if let Some(&existing) = self.custom_shader_hashes.get(&hash) {
-            if self.custom_shaders.get(existing.0 as usize) == Some(&spv) {
+            if self.custom_shaders.get(existing.0 as usize) == Some(&program) {
                 return existing;
             }
         }
         let handle = crate::ShaderHandle(self.custom_shaders.len() as u32);
-        self.custom_shaders.push(spv);
+        self.custom_shaders.push(program);
         self.custom_shader_hashes.insert(hash, handle);
         handle
     }
@@ -751,6 +778,7 @@ impl ForwardPass {
         bindless_set: vk::DescriptorSet,
         bindless_layout: vk::DescriptorSetLayout,
         materials_buffer: vk::Buffer,
+        custom_materials_buffer: vk::Buffer,
         frame_ubo_buffers: &[vk::Buffer],
         brdf_handle: u32,
         gi_descriptor_set: vk::DescriptorSet,
@@ -795,6 +823,11 @@ impl ForwardPass {
                 .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::VERTEX),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(5)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT),
         ];
         let frame_layout = unsafe {
             device.create_descriptor_set_layout(
@@ -824,7 +857,7 @@ impl ForwardPass {
                         },
                         vk::DescriptorPoolSize {
                             ty: vk::DescriptorType::STORAGE_BUFFER,
-                            descriptor_count: (fif_count * 4) as u32,
+                            descriptor_count: (fif_count * 5) as u32,
                         },
                     ]),
                 None,
@@ -957,6 +990,10 @@ impl ForwardPass {
             .buffer(materials_buffer)
             .offset(0)
             .range(mat_ssbo_size);
+        let custom_mat_info = vk::DescriptorBufferInfo::default()
+            .buffer(custom_materials_buffer)
+            .offset(0)
+            .range(mat_ssbo_size);
         let light_infos: Vec<vk::DescriptorBufferInfo> = self
             .light_buffers
             .iter()
@@ -996,7 +1033,7 @@ impl ForwardPass {
                     .range(vk::WHOLE_SIZE)
             })
             .collect();
-        let mut writes = Vec::with_capacity(fif_count * 5);
+        let mut writes = Vec::with_capacity(fif_count * 6);
         for (i, set) in sets.iter().enumerate() {
             writes.push(
                 vk::WriteDescriptorSet::default()
@@ -1032,6 +1069,13 @@ impl ForwardPass {
                     .dst_binding(4)
                     .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
                     .buffer_info(std::slice::from_ref(&prev_model_infos[i])),
+            );
+            writes.push(
+                vk::WriteDescriptorSet::default()
+                    .dst_set(*set)
+                    .dst_binding(5)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(std::slice::from_ref(&custom_mat_info)),
             );
         }
         unsafe { device.update_descriptor_sets(&writes, &[]) };
@@ -1758,11 +1802,28 @@ impl ForwardPass {
             .context("ForwardPass: load skinned vert")?;
         let skin_entry = std::ffi::CString::new("vertexSkinnedMain").unwrap();
 
+        let mut custom_vert_modules: std::collections::HashMap<
+            crate::ShaderHandle,
+            vk::ShaderModule,
+        > = std::collections::HashMap::new();
         let mut frag_modules: std::collections::HashMap<
             Option<crate::ShaderHandle>,
             vk::ShaderModule,
         > = std::collections::HashMap::new();
         for &(shader_handle, _) in &missing {
+            if let Some(h) = shader_handle {
+                if let std::collections::hash_map::Entry::Vacant(e) = custom_vert_modules.entry(h) {
+                    let program = self
+                        .custom_shaders
+                        .get(h.0 as usize)
+                        .with_context(|| format!("ForwardPass: unknown custom shader {:?}", h))?;
+                    if let Some(vert_bytes) = program.vert.as_deref() {
+                        let module = shader::load_shader_module(device, vert_bytes)
+                            .with_context(|| format!("ForwardPass: load vert ({h:?})"))?;
+                        e.insert(module);
+                    }
+                }
+            }
             if frag_modules.contains_key(&shader_handle) {
                 continue;
             }
@@ -1771,8 +1832,10 @@ impl ForwardPass {
                 Some(h) => self
                     .custom_shaders
                     .get(h.0 as usize)
-                    .map(Vec::as_slice)
-                    .with_context(|| format!("ForwardPass: unknown custom shader {:?}", h))?,
+                    .with_context(|| format!("ForwardPass: unknown custom shader {:?}", h))?
+                    .frag
+                    .as_deref()
+                    .unwrap_or(FRAG_SPV),
             };
             let module = shader::load_shader_module(device, bytes)
                 .with_context(|| format!("ForwardPass: load frag ({shader_handle:?})"))?;
@@ -1815,7 +1878,22 @@ impl ForwardPass {
             let frag_module = frag_modules[&shader_handle];
             let blend_attachments = color_blend_attachments(state);
             for skinned in [false, true] {
-                let (variant_stages, variant_bindings) = if skinned {
+                let custom_vert = shader_handle.and_then(|h| custom_vert_modules.get(&h).copied());
+                let (variant_stages, variant_bindings) = if let Some(custom_vert) = custom_vert {
+                    let stages = [
+                        shader::shader_stage(
+                            vk::ShaderStageFlags::VERTEX,
+                            custom_vert,
+                            vert_entry.as_c_str(),
+                        ),
+                        shader::shader_stage(
+                            vk::ShaderStageFlags::FRAGMENT,
+                            frag_module,
+                            frag_entry.as_c_str(),
+                        ),
+                    ];
+                    (stages, [binding_desc, skin_binding_desc])
+                } else if skinned {
                     let stages = [
                         shader::shader_stage(
                             vk::ShaderStageFlags::VERTEX,
@@ -1898,6 +1976,9 @@ impl ForwardPass {
 
         unsafe { device.destroy_shader_module(vert_module, None) };
         unsafe { device.destroy_shader_module(vert_skinned_module, None) };
+        for (_, vert_mod) in custom_vert_modules {
+            unsafe { device.destroy_shader_module(vert_mod, None) };
+        }
         for (_, frag_module) in frag_modules {
             unsafe { device.destroy_shader_module(frag_module, None) };
         }

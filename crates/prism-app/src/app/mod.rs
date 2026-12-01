@@ -148,6 +148,9 @@ pub enum PointerLockPolicy {
     Manual,
 }
 
+/// Callback signature for host/editor systems that run every frame even when paused.
+pub type HostSystem = fn(&mut prism_engine::ecs::World, f32);
+
 pub struct App {
     config: AppConfig,
 
@@ -233,6 +236,10 @@ pub struct App {
     /// Background suspend flag: `suspended()` set, `resumed()` cleared. When set,
     /// `about_to_wait` skips `tick_sim`, preventing background idle spinning burning battery (T4).
     suspended: bool,
+    /// Host/editor systems that run every frame even when project simulation is paused.
+    host_systems: Vec<(&'static str, HostSystem)>,
+    /// Monotonic frame counter stamped onto runtime DeepTrace spans.
+    trace_frame: u64,
     /// The window was created hidden and must be shown once a frame exists.
     ///
     /// Renderer construction and pipeline/font warmup take hundreds of
@@ -424,6 +431,8 @@ impl App {
             active_frames_remaining: 4,
             fatal_error: None,
             suspended: false,
+            host_systems: Vec::new(),
+            trace_frame: 0,
             pending_show: false,
             last_frame: None,
             fixed_accumulator: Duration::ZERO,
@@ -444,6 +453,12 @@ impl App {
 
     pub fn engine_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("engine alive")
+    }
+
+    /// Register a host/editor system that runs every frame even while project simulation is paused.
+    pub fn add_host_system(&mut self, name: &'static str, system: HostSystem) -> &mut Self {
+        self.host_systems.push((name, system));
+        self
     }
 
     /// Set gain of one audio bus (#508); `Master` multiplies all other buses.
@@ -1132,6 +1147,8 @@ impl App {
     /// Returns `Some(message)` meaning render thread already died (init failure / panic),
     /// caller should pop fatal error and close window, instead of spinning a blank window.
     fn tick_frame(&mut self) -> Option<String> {
+        self.trace_frame = self.trace_frame.wrapping_add(1);
+        prism_engine::util::timing::set_trace_frame(self.trace_frame);
         let _frame_span = prism_engine::util::timing::span("app::tick_frame");
         if let Some(handle) = self.render_thread.as_ref() {
             if handle.is_finished() {
@@ -1483,7 +1500,13 @@ impl App {
                 world.insert_resource(mapping);
             }
 
-            if simulate {
+            let project_active = simulate
+                && engine
+                    .world_mut()
+                    .get_resource_mut::<prism_engine::SimulationControl>()
+                    .is_none_or(|ctrl| !ctrl.paused || ctrl.consume_step());
+
+            if project_active {
                 if let Some(platform) = self.platform.as_ref() {
                     self.input
                         .sync_pointer_lock(platform.window().is_pointer_locked());
@@ -1510,14 +1533,24 @@ impl App {
                 engine.late_update();
             } else {
                 self.fixed_accumulator = Duration::ZERO;
+                engine.sync_ui_input(&self.input);
                 prism_engine::scene::systems::hierarchy::hierarchy_system(engine.world_mut());
                 prism_engine::scene::systems::hierarchy::active_hierarchy_system(
                     engine.world_mut(),
                 );
             }
 
+            if !self.host_systems.is_empty() {
+                let world = engine.world_mut();
+                for (name, sys) in &self.host_systems {
+                    let _host_span = prism_engine::util::timing::span(name);
+                    sys(world, dt);
+                }
+                engine.merge_ui_quads();
+            }
+
             #[cfg(feature = "audio")]
-            {
+            if project_active {
                 if let Some(audio) = self.audio.as_mut() {
                     audio.update();
                 }

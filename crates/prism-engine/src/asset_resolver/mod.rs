@@ -42,6 +42,7 @@ enum AssetSlot {
     Mesh,
     Material,
     Shader,
+    VertexShader,
     Sprite,
     /// Tile map graph tileset (#529).
     Tileset,
@@ -72,6 +73,8 @@ struct PendingRequest {
     wants_material: bool,
     /// Optional custom fragment shader path (`MeshRenderer.shader_path`).
     shader_path: Option<String>,
+    /// Optional custom vertex shader path (`MeshRenderer.vertex_shader_path`).
+    vertex_shader_path: Option<String>,
     /// Sprite graph / tile map graph tileset / UI background graph: all three only need one graph,
     /// One entity in same frame will only submit one of them.
     sprite_path: Option<String>,
@@ -137,8 +140,11 @@ pub struct GpuAssetResolver {
     ui_image_paths: HashMap<Entity, String>,
     /// Last resolved custom fragment shader path per entity.
     shader_paths: HashMap<Entity, String>,
+    /// Last resolved custom vertex shader path per entity.
+    vertex_shader_paths: HashMap<Entity, String>,
     /// Staged custom shader paths/ids waiting for upload completion.
-    pending_shader_meta: HashMap<Entity, (String, prism_scene::SceneAssetId)>,
+    pending_shader_meta:
+        HashMap<Entity, (Option<String>, Option<String>, prism_scene::SceneAssetId)>,
     /// Project font paths already handed to renderer (#583).
     ///
     /// Font registers entire file into UI atlas, not like graph per entity; same path only read once.
@@ -223,6 +229,7 @@ impl GpuAssetResolver {
             tileset_paths: HashMap::new(),
             ui_image_paths: HashMap::new(),
             shader_paths: HashMap::new(),
+            vertex_shader_paths: HashMap::new(),
             pending_shader_meta: HashMap::new(),
             fonts_loaded: HashSet::new(),
             fonts_failed: HashSet::new(),
@@ -372,10 +379,23 @@ impl GpuAssetResolver {
             AssetSlot::Shader => {
                 (world
                     .get::<MeshRenderer>(entity)
-                    .is_none_or(|r| r.shader_path.is_empty())
+                    .is_none_or(|r| r.shader_path.is_empty() && r.vertex_shader_path.is_empty())
                     && world
                         .get::<prism_scene::components::SkinnedMeshRenderer>(entity)
-                        .is_none_or(|r| r.shader_path.is_empty()))
+                        .is_none_or(|r| {
+                            r.shader_path.is_empty() && r.vertex_shader_path.is_empty()
+                        }))
+                    || world
+                        .get::<ShaderRef>(entity)
+                        .is_none_or(|r| r.generation == 0)
+            }
+            AssetSlot::VertexShader => {
+                (world
+                    .get::<MeshRenderer>(entity)
+                    .is_none_or(|r| r.vertex_shader_path.is_empty())
+                    && world
+                        .get::<prism_scene::components::SkinnedMeshRenderer>(entity)
+                        .is_none_or(|r| r.vertex_shader_path.is_empty()))
                     || world
                         .get::<ShaderRef>(entity)
                         .is_none_or(|r| r.generation == 0)
@@ -905,7 +925,8 @@ impl GpuAssetResolver {
             AssetSlot::UiImage => {
                 self.ui_image_paths.insert(entity, path);
             }
-            AssetSlot::Mesh | AssetSlot::Material | AssetSlot::Shader => {}
+            AssetSlot::Mesh | AssetSlot::Material | AssetSlot::Shader | AssetSlot::VertexShader => {
+            }
         }
     }
 
@@ -1024,6 +1045,12 @@ impl GpuAssetResolver {
                         .get::<prism_scene::components::SkinnedMeshRenderer>(*entity)
                         .is_some()
             });
+            self.vertex_shader_paths.retain(|entity, _| {
+                world.get::<MeshRenderer>(*entity).is_some()
+                    || world
+                        .get::<prism_scene::components::SkinnedMeshRenderer>(*entity)
+                        .is_some()
+            });
 
             let mut out = Vec::new();
             for (entity, mr) in world.query::<MeshRenderer>() {
@@ -1049,13 +1076,20 @@ impl GpuAssetResolver {
                 let shader_unresolved = world
                     .get::<ShaderRef>(entity)
                     .is_none_or(|r| r.generation == 0);
-                let shader_changed = self
+                let frag_changed = self
                     .shader_paths
                     .get(&entity)
                     .is_some_and(|prev| prev != &mr.shader_path);
-                let wants_shader = !mr.shader_path.is_empty()
-                    && (shader_unresolved || shader_changed)
+                let vert_changed = self
+                    .vertex_shader_paths
+                    .get(&entity)
+                    .is_some_and(|prev| prev != &mr.vertex_shader_path);
+                let has_frag = !mr.shader_path.is_empty()
                     && !self.failed_before(entity, AssetSlot::Shader, &mr.shader_path);
+                let has_vert = !mr.vertex_shader_path.is_empty()
+                    && !self.failed_before(entity, AssetSlot::VertexShader, &mr.vertex_shader_path);
+                let wants_shader =
+                    (has_frag || has_vert) && (shader_unresolved || frag_changed || vert_changed);
                 if (wants_mesh || wants_material || wants_shader)
                     && !self.enqueued.contains(&entity)
                 {
@@ -1064,7 +1098,9 @@ impl GpuAssetResolver {
                         mesh_path: wants_mesh.then(|| mr.mesh_path.clone()),
                         renderer: mr.clone(),
                         wants_material,
-                        shader_path: wants_shader.then(|| mr.shader_path.clone()),
+                        shader_path: (wants_shader && has_frag).then(|| mr.shader_path.clone()),
+                        vertex_shader_path: (wants_shader && has_vert)
+                            .then(|| mr.vertex_shader_path.clone()),
                         sprite_path: None,
                         tileset: false,
                         ui_image: false,
@@ -1096,13 +1132,24 @@ impl GpuAssetResolver {
                 let shader_unresolved = world
                     .get::<ShaderRef>(entity)
                     .is_none_or(|r| r.generation == 0);
-                let shader_changed = self
+                let frag_changed = self
                     .shader_paths
                     .get(&entity)
                     .is_some_and(|prev| prev != &skinned.shader_path);
-                let wants_shader = !skinned.shader_path.is_empty()
-                    && (shader_unresolved || shader_changed)
+                let vert_changed = self
+                    .vertex_shader_paths
+                    .get(&entity)
+                    .is_some_and(|prev| prev != &skinned.vertex_shader_path);
+                let has_frag = !skinned.shader_path.is_empty()
                     && !self.failed_before(entity, AssetSlot::Shader, &skinned.shader_path);
+                let has_vert = !skinned.vertex_shader_path.is_empty()
+                    && !self.failed_before(
+                        entity,
+                        AssetSlot::VertexShader,
+                        &skinned.vertex_shader_path,
+                    );
+                let wants_shader =
+                    (has_frag || has_vert) && (shader_unresolved || frag_changed || vert_changed);
                 if (wants_mesh || wants_material || wants_shader)
                     && !self.enqueued.contains(&entity)
                 {
@@ -1111,7 +1158,10 @@ impl GpuAssetResolver {
                         mesh_path: None,
                         renderer: skinned.as_mesh_renderer(),
                         wants_material,
-                        shader_path: wants_shader.then(|| skinned.shader_path.clone()),
+                        shader_path: (wants_shader && has_frag)
+                            .then(|| skinned.shader_path.clone()),
+                        vertex_shader_path: (wants_shader && has_vert)
+                            .then(|| skinned.vertex_shader_path.clone()),
                         sprite_path: None,
                         tileset: false,
                         ui_image: false,
@@ -1142,6 +1192,7 @@ impl GpuAssetResolver {
                         renderer: MeshRenderer::default(),
                         wants_material: false,
                         shader_path: None,
+                        vertex_shader_path: None,
                         sprite_path: Some(sprite.sprite_path.clone()),
                         tileset: false,
                         ui_image: false,
@@ -1173,6 +1224,7 @@ impl GpuAssetResolver {
                         renderer: MeshRenderer::default(),
                         wants_material: false,
                         shader_path: None,
+                        vertex_shader_path: None,
                         sprite_path: Some(tilemap.tileset_path.clone()),
                         tileset: true,
                         ui_image: false,
@@ -1205,6 +1257,7 @@ impl GpuAssetResolver {
                         renderer: MeshRenderer::default(),
                         wants_material: false,
                         shader_path: None,
+                        vertex_shader_path: None,
                         sprite_path: Some(style.image.clone()),
                         tileset: false,
                         ui_image: true,
@@ -1379,49 +1432,57 @@ impl GpuAssetResolver {
             if let Some(bounds) = mesh.as_ref().and_then(MeshUploadInput::bounds) {
                 self.pending_bounds.insert(item.entity, bounds);
             }
-            let shader = match item.shader_path {
-                Some(path) => {
-                    let loaded =
-                        self.resource_manager.id_by_path(&path).and_then(|id| {
-                            match self
-                                .resource_manager
-                                .load::<prism_asset::runtime::ShaderAsset>(id)
-                            {
-                                Ok(handle) => self
-                                    .resource_manager
-                                    .get(handle)
-                                    .ok()
-                                    .map(|asset| (id, asset.spirv.clone())),
-                                Err(err) => {
-                                    log::warn!(
-                                        "asset_resolver: ShaderAsset '{path}' decode failed: {err}"
-                                    );
-                                    None
-                                }
-                            }
-                        });
-                    match loaded {
-                        Some((id, spirv)) => {
-                            self.pending_shader_meta.insert(
-                                item.entity,
-                                (path, prism_scene::SceneAssetId::from_raw(id.0)),
-                            );
-                            Some(spirv)
-                        }
-                        None => {
-                            report_missing_reference(&path, "shader");
-                            self.record_failure(item.entity, AssetSlot::Shader, &path);
+            let mut load_shader_spv = |path: &str,
+                                       slot: AssetSlot|
+             -> Option<(prism_scene::SceneAssetId, Vec<u8>)> {
+                let loaded = self.resource_manager.id_by_path(path).and_then(|id| {
+                    match self
+                        .resource_manager
+                        .load::<prism_asset::runtime::ShaderAsset>(id)
+                    {
+                        Ok(handle) => self.resource_manager.get(handle).ok().map(|asset| {
+                            (
+                                prism_scene::SceneAssetId::from_raw(id.0),
+                                asset.spirv.clone(),
+                            )
+                        }),
+                        Err(err) => {
+                            log::warn!("asset_resolver: ShaderAsset '{path}' decode failed: {err}");
                             None
                         }
                     }
+                });
+                if loaded.is_none() {
+                    report_missing_reference(path, "shader");
+                    self.record_failure(item.entity, slot, path);
                 }
-                None => None,
+                loaded
             };
+            let mut shader_id: Option<prism_scene::SceneAssetId> = None;
+            let mut frag_meta_path: Option<String> = None;
+            let mut vert_meta_path: Option<String> = None;
+            let shader = item.shader_path.and_then(|path| {
+                let (id, spirv) = load_shader_spv(&path, AssetSlot::Shader)?;
+                shader_id = Some(id);
+                frag_meta_path = Some(path);
+                Some(spirv)
+            });
+            let vertex_shader = item.vertex_shader_path.and_then(|path| {
+                let (id, spirv) = load_shader_spv(&path, AssetSlot::VertexShader)?;
+                shader_id.get_or_insert(id);
+                vert_meta_path = Some(path);
+                Some(spirv)
+            });
+            if let Some(id) = shader_id {
+                self.pending_shader_meta
+                    .insert(item.entity, (frag_meta_path, vert_meta_path, id));
+            }
             if queued_texture_waiter
                 && mesh.is_none()
                 && materials.is_empty()
                 && texture.is_none()
                 && shader.is_none()
+                && vertex_shader.is_none()
             {
                 continue;
             }
@@ -1433,6 +1494,7 @@ impl GpuAssetResolver {
                     materials,
                     texture,
                     shader,
+                    vertex_shader,
                 },
             ));
         }
@@ -1549,9 +1611,15 @@ impl GpuAssetResolver {
                     }
                 }
             }
-            if let Some((shader_path, asset_id)) = self.pending_shader_meta.remove(entity) {
+            if let Some((frag_path, vert_path, asset_id)) = self.pending_shader_meta.remove(entity)
+            {
                 if let Some(shader_handle) = result.shader_handle {
-                    self.shader_paths.insert(*entity, shader_path);
+                    if let Some(path) = frag_path {
+                        self.shader_paths.insert(*entity, path);
+                    }
+                    if let Some(path) = vert_path {
+                        self.vertex_shader_paths.insert(*entity, path);
+                    }
                     world.insert(
                         *entity,
                         ShaderRef {
@@ -1648,6 +1716,11 @@ impl GpuAssetResolver {
         for (entity, _) in world.query::<MeshRenderer>() {
             entities.push(entity);
         }
+        for (entity, _) in world.query::<prism_scene::components::SkinnedMeshRenderer>() {
+            if !entities.contains(&entity) {
+                entities.push(entity);
+            }
+        }
         for (entity, _) in world.query::<SpriteRenderer>() {
             if !entities.contains(&entity) {
                 entities.push(entity);
@@ -1688,10 +1761,26 @@ impl GpuAssetResolver {
         for (entity, renderer) in world.query::<MeshRenderer>() {
             if renderer.mesh_path == path
                 || renderer.material_path == path
+                || renderer.shader_path == path
+                || renderer.vertex_shader_path == path
                 || renderer
                     .material_paths
                     .iter()
                     .any(|material| material == path)
+            {
+                entities.push(entity);
+            }
+        }
+        for (entity, renderer) in world.query::<prism_scene::components::SkinnedMeshRenderer>() {
+            if (renderer.skinned_mesh_path == path
+                || renderer.material_path == path
+                || renderer.shader_path == path
+                || renderer.vertex_shader_path == path
+                || renderer
+                    .material_paths
+                    .iter()
+                    .any(|material| material == path))
+                && !entities.contains(&entity)
             {
                 entities.push(entity);
             }
@@ -1753,16 +1842,25 @@ impl GpuAssetResolver {
                 changed = true;
             }
         }
+        if let Some(shader) = world.get_mut::<ShaderRef>(entity) {
+            if shader.generation != 0 {
+                shader.generation = 0;
+                changed = true;
+            }
+        }
         self.enqueued.remove(&entity);
         self.pending_bounds.remove(&entity);
         self.pending_submeshes.remove(&entity);
         self.pending_material_map.remove(&entity);
+        self.pending_shader_meta.remove(&entity);
         if let Some(path) = self.pending_texture_path.remove(&entity) {
             self.inflight_texture_paths.remove(&path);
         }
         for waiters in self.texture_waiters.values_mut() {
             waiters.retain(|waiter| waiter.entity != entity);
         }
+        self.shader_paths.remove(&entity);
+        self.vertex_shader_paths.remove(&entity);
         self.tileset_paths.remove(&entity);
         self.ui_image_paths.remove(&entity);
         self.failed.retain(|(owner, _), _| *owner != entity);

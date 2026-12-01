@@ -282,3 +282,70 @@ fn menu_actions_switch_theme_language_and_open_tool_windows() {
     editor.apply_menu_actions(vec![MenuAction::Command("file.exit".into())]);
     assert!(editor.exit_requested);
 }
+
+#[test]
+fn profiler_and_frame_debugger_pause_step_and_export_deeptrace() {
+    let mut editor = EditorUiState::default();
+    editor.apply_menu_actions(vec![
+        MenuAction::Command("window.profiler".into()),
+        MenuAction::Command("window.frame_debugger".into()),
+    ]);
+    assert!(editor.window_layout.is_window_open(&"profiler".into()));
+    assert!(editor
+        .window_layout
+        .is_window_open(&"frame_debugger".into()));
+
+    editor.apply_commands(vec![EditorCommand::ToggleDeepTrace]);
+    assert!(editor.profiler.deeptrace_enabled);
+    assert!(prism_engine::util::timing::is_live_trace_enabled());
+    prism_engine::util::timing::set_live_trace_enabled(false);
+
+    editor
+        .profiler
+        .push_trace_spans(vec![prism_engine::util::timing::TraceSpan {
+            frame: 7,
+            thread_id: 1,
+            thread_name: "main".to_string(),
+            name: "editor::tick",
+            start_ms: 10.0,
+            duration_ms: 1.25,
+            depth: 0,
+            detail: "ok".to_string(),
+        }]);
+    assert_eq!(editor.profiler.available_frames(), vec![7]);
+    assert_eq!(editor.profiler.filtered_spans().len(), 1);
+
+    editor.apply_commands(vec![EditorCommand::CaptureFrameDebugger]);
+    assert!(editor.simulation_paused);
+    assert!(editor.frame_debugger.capture_requested);
+
+    editor.apply_commands(vec![EditorCommand::StepProjectFrame]);
+    assert!(editor.simulation_paused);
+    assert_eq!(editor.step_frames_pending, 1);
+
+    editor.apply_commands(vec![EditorCommand::ToggleProjectPause]);
+    assert!(!editor.simulation_paused);
+
+    editor.apply_commands(vec![
+        EditorCommand::SetDebuggerMaterialOverride(Some(prism_app::MaterialOverride::Normal)),
+        EditorCommand::ToggleDebuggerPassBypass("gtao".to_string()),
+        EditorCommand::ToggleDebuggerFreezeTemporal,
+        EditorCommand::ToggleDebuggerPessimisticBarrier,
+    ]);
+    assert_eq!(
+        editor.frame_debugger.debug_control.material_override,
+        Some(prism_app::MaterialOverride::Normal)
+    );
+    assert!(editor.frame_debugger.is_pass_bypassed("gtao"));
+    assert!(editor.frame_debugger.debug_control.freeze_temporal);
+    assert!(editor.frame_debugger.debug_control.pessimistic_barrier);
+
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    assert!(!editor.draw_list.commands.is_empty());
+
+    editor.apply_commands(vec![EditorCommand::ResetDebuggerOverrides]);
+    assert_eq!(editor.frame_debugger.debug_control.material_override, None);
+    assert!(!editor.frame_debugger.is_pass_bypassed("gtao"));
+    assert!(!editor.frame_debugger.debug_control.freeze_temporal);
+    assert!(!editor.frame_debugger.debug_control.pessimistic_barrier);
+}

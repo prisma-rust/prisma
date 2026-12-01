@@ -267,6 +267,8 @@ fn asset_filter(name: &str) -> Option<&'static [&'static str]> {
         Some(&["hdr", "exr"])
     } else if name.contains("volume") || name.contains("prefab") {
         Some(&["json"])
+    } else if name == "shader_path" || name == "vertex_shader_path" || name.ends_with("_shader") {
+        Some(&["spv"])
     } else if name.ends_with("_path") {
         Some(&[])
     } else {

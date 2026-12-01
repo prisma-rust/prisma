@@ -1114,6 +1114,84 @@ impl RenderGraph {
         self.rebuild_topology_cache();
     }
 
+    /// Insert a pass at `index`, shifting subsequent passes and their edge indices.
+    pub fn insert_pass_at(&mut self, index: usize, mut pass: Box<dyn RenderPassNode + 'static>) {
+        let insert_idx = index.min(self.passes.len());
+        for e in &mut self.edges {
+            if e.pass_idx >= insert_idx {
+                e.pass_idx += 1;
+            }
+        }
+        let mut b = RenderGraphBuilder::new()
+            .settings(&self.settings)
+            .pass_idx_offset(insert_idx);
+        pass.setup(&mut b, &self.settings);
+        for (h, r) in b.resources {
+            self.graph_resources.resources.insert(h, r);
+        }
+        for mut e in b.edges {
+            e.pass_idx = insert_idx;
+            self.edges.push(e);
+        }
+        self.passes.insert(insert_idx, pass);
+        self.rebuild_lifecycles();
+        self.rebuild_topology_cache();
+    }
+
+    /// Insert a pass immediately before the first pass of concrete type `T`.
+    /// Returns `false` if no pass of type `T` is registered.
+    pub fn insert_pass_before<T: RenderPassNode + 'static>(
+        &mut self,
+        pass: Box<dyn RenderPassNode + 'static>,
+    ) -> bool {
+        let Some(pos) = self
+            .passes
+            .iter()
+            .position(|p| (p.as_ref() as &dyn std::any::Any).is::<T>())
+        else {
+            return false;
+        };
+        self.insert_pass_at(pos, pass);
+        true
+    }
+
+    /// Remove all passes matching `name`, updating edge indices and lifecycles.
+    pub fn remove_passes_by_name(&mut self, name: &str) -> usize {
+        let mut removed = 0usize;
+        let mut i = 0usize;
+        while i < self.passes.len() {
+            if self.passes[i].name() == name {
+                self.passes.remove(i);
+                self.edges.retain(|e| e.pass_idx != i);
+                for e in &mut self.edges {
+                    if e.pass_idx > i {
+                        e.pass_idx -= 1;
+                    }
+                }
+                removed += 1;
+            } else {
+                i += 1;
+            }
+        }
+        if removed > 0 {
+            self.rebuild_lifecycles();
+            self.rebuild_topology_cache();
+        }
+        removed
+    }
+
+    /// Number of registered passes in execution order.
+    pub fn pass_count(&self) -> usize {
+        self.passes.len()
+    }
+
+    fn rebuild_lifecycles(&mut self) {
+        self.lifecycles.clear();
+        for e in &self.edges {
+            self.lifecycles.entry(e.usage.handle).or_default().update(e);
+        }
+    }
+
     /// Drop all cached image layouts. Called after `recreate_swapchain` (where
     /// every per-swapchain-image attachment is rebuilt) so stale layout state
     /// doesn't suppress the first-frame barriers.

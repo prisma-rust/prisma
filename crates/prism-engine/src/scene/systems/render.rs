@@ -153,7 +153,9 @@ pub fn scene_render_system_into_with_frustums(
         let state = draw_state(renderer);
         let material_ref = world.get::<MaterialRef>(entity);
         let material_slots = world.get::<MaterialSlots>(entity);
-        let shader = if renderer.is_some_and(|r| r.shader_path.is_empty()) {
+        let shader = if renderer
+            .is_some_and(|r| r.shader_path.is_empty() && r.vertex_shader_path.is_empty())
+        {
             None
         } else {
             world

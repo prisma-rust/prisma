@@ -16,6 +16,7 @@ pub mod config;
 pub mod dirty_router;
 pub mod ecs;
 pub mod engine;
+pub mod graphics;
 pub mod input;
 pub mod input_actions;
 pub mod launch_config;
@@ -32,6 +33,7 @@ pub mod ui;
 pub mod user_data;
 pub mod util;
 
-pub use engine::Engine;
+pub use engine::{Engine, SimulationControl};
+pub use graphics::Graphics;
 pub use input_actions::{key_code_from_vk, EngineAction, KeyBinding, KeyBindings};
 pub use render_system::{euler_xyz_deg_to_dir, render_system};

@@ -21,7 +21,7 @@ pub const PREV_MODELS_BINDING: u32 = 4; // UNIFORM_BUFFER
 /// GPU layout struct (auto-generated from Slang `FrameUBO`).
 ///
 /// Field offsets are the reflected std140 ones — alignment holes are emitted as
-/// explicit `_pad_*` fillers, so `size_of` is 432 bytes and every field sits
+/// explicit `_pad_*` fillers, so `size_of` is 448 bytes and every field sits
 /// where the shader expects it.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, ::bytemuck::Pod, ::bytemuck::Zeroable)]
@@ -64,10 +64,18 @@ pub struct FrameUBO {
     pub _pad3: [f32; 2],
     /// offset 368, size 64
     pub prev_view_proj: [[f32; 4]; 4],
+    /// offset 432, size 4
+    pub time: f32,
+    /// offset 436, size 4
+    pub delta_time: f32,
+    /// offset 440, size 4
+    pub frame_index: u32,
+    /// offset 444, size 4
+    pub _pad4: f32,
 }
 
 const _: () = {
-    assert!(::std::mem::size_of::<FrameUBO>() == 432);
+    assert!(::std::mem::size_of::<FrameUBO>() == 448);
     assert!(::std::mem::offset_of!(FrameUBO, view_proj) == 0);
     assert!(::std::mem::offset_of!(FrameUBO, camera_position) == 64);
     assert!(::std::mem::offset_of!(FrameUBO, light_direction) == 80);
@@ -87,6 +95,10 @@ const _: () = {
     assert!(::std::mem::offset_of!(FrameUBO, shadow_cascade_count) == 356);
     assert!(::std::mem::offset_of!(FrameUBO, _pad3) == 360);
     assert!(::std::mem::offset_of!(FrameUBO, prev_view_proj) == 368);
+    assert!(::std::mem::offset_of!(FrameUBO, time) == 432);
+    assert!(::std::mem::offset_of!(FrameUBO, delta_time) == 436);
+    assert!(::std::mem::offset_of!(FrameUBO, frame_index) == 440);
+    assert!(::std::mem::offset_of!(FrameUBO, _pad4) == 444);
 };
 
 /// GPU layout struct (auto-generated from Slang `MeshPush`).

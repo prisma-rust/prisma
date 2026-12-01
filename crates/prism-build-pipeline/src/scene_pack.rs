@@ -428,41 +428,42 @@ fn stage_shader_assets(
 
     for (doc_rel, components) in scene_component_maps(asset_root, guid_index, manifest) {
         for entity in components {
-            let shader_path =
-                component_string(&entity, "prism_engine::scene::MeshRenderer", "shader_path")
-                    .or_else(|| {
-                        component_string(
-                            &entity,
-                            "prism_engine::scene::SkinnedMeshRenderer",
-                            "shader_path",
-                        )
-                    });
-            let Some(value) = shader_path else {
-                continue;
-            };
-            let Some(pak_path) = resolve_asset_path(asset_root, &doc_rel, value) else {
-                missing.push(format!(
-                    "{doc_rel}: shader_path '{value}' is absolute or escapes assets/"
-                ));
-                continue;
-            };
-            if !staged.insert(pak_path.clone()) {
-                continue;
+            for field in ["shader_path", "vertex_shader_path"] {
+                let shader_path = component_string(
+                    &entity,
+                    "prism_engine::scene::MeshRenderer",
+                    field,
+                )
+                .or_else(|| {
+                    component_string(&entity, "prism_engine::scene::SkinnedMeshRenderer", field)
+                });
+                let Some(value) = shader_path else {
+                    continue;
+                };
+                let Some(pak_path) = resolve_asset_path(asset_root, &doc_rel, value) else {
+                    missing.push(format!(
+                        "{doc_rel}: {field} '{value}' is absolute or escapes assets/"
+                    ));
+                    continue;
+                };
+                if !staged.insert(pak_path.clone()) {
+                    continue;
+                }
+                let source = asset_root.join(&pak_path);
+                if !source.is_file() {
+                    missing.push(format!("{doc_rel}: shader '{pak_path}' not found"));
+                    continue;
+                }
+                let bytes = fs::read(&source).with_context(|| format!("read shader {pak_path}"))?;
+                if bytes.len() < 20
+                    || !bytes.len().is_multiple_of(4)
+                    || bytes[..4] != [0x03, 0x02, 0x23, 0x07]
+                {
+                    bail!("{doc_rel}: shader '{pak_path}' is not valid SPIR-V bytecode");
+                }
+                write_staged(staging, Path::new(&pak_path), &bytes)?;
+                log::info!("packaged scene shader: {pak_path}");
             }
-            let source = asset_root.join(&pak_path);
-            if !source.is_file() {
-                missing.push(format!("{doc_rel}: shader '{pak_path}' not found"));
-                continue;
-            }
-            let bytes = fs::read(&source).with_context(|| format!("read shader {pak_path}"))?;
-            if bytes.len() < 20
-                || !bytes.len().is_multiple_of(4)
-                || bytes[..4] != [0x03, 0x02, 0x23, 0x07]
-            {
-                bail!("{doc_rel}: shader '{pak_path}' is not valid SPIR-V bytecode");
-            }
-            write_staged(staging, Path::new(&pak_path), &bytes)?;
-            log::info!("packaged scene shader: {pak_path}");
         }
     }
 

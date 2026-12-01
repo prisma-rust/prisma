@@ -268,6 +268,7 @@ impl GpuAssetResolver {
             alpha_mode,
             alpha_cutoff: mat.alpha_cutoff(),
             textures,
+            custom_params: *mat.custom_params(),
         })
     }
 

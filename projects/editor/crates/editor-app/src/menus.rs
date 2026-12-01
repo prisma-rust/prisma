@@ -72,16 +72,22 @@ pub fn build_menus(
         .item(MenuEntry::separator())
         .item(MenuEntry::submenu(
             "Analysis & Rendering",
-            ["profiler", "lighting", "audio_mixer", "animation"]
-                .iter()
-                .map(|id| {
-                    MenuEntry::checkbox(
-                        ctx.i18n.t(&format!("window.{id}")),
-                        format!("window.{id}"),
-                        layout.is_window_open(&WindowId::from(*id)),
-                    )
-                })
-                .collect(),
+            [
+                "profiler",
+                "frame_debugger",
+                "lighting",
+                "audio_mixer",
+                "animation",
+            ]
+            .iter()
+            .map(|id| {
+                MenuEntry::checkbox(
+                    ctx.i18n.t(&format!("window.{id}")),
+                    format!("window.{id}"),
+                    layout.is_window_open(&WindowId::from(*id)),
+                )
+            })
+            .collect(),
         ))
         .item(MenuEntry::submenu(
             "Project & Packages",

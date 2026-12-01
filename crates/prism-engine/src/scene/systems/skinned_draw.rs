@@ -78,7 +78,7 @@ pub fn append_skinned_draw_items_with_frustums(
         let material_ref = world.get::<MaterialRef>(entity);
         let material_slots = world.get::<MaterialSlots>(entity);
         let submeshes = world.get::<MeshSubmeshes>(entity);
-        let shader = if skinned.shader_path.is_empty() {
+        let shader = if skinned.shader_path.is_empty() && skinned.vertex_shader_path.is_empty() {
             None
         } else {
             world

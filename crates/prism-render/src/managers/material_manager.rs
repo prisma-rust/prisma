@@ -83,6 +83,13 @@ pub const DEFAULT_ALPHA_CUTOFF: f32 = 0.5;
 /// so the shader falls back to the scalar fields.
 pub use crate::shader_bindings::scene_frag::GpuMaterial;
 
+/// Custom shader parameter block per material slot (`set 0, binding 5`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuCustomMaterial {
+    pub params: [[f32; 4]; 8],
+}
+
 /// Plain-data material description used at the manager boundary. The
 /// engine layer translates `prism_asset::MaterialData` into this; the
 /// four optional texture slots carry the render-side bindless SRV slot
@@ -200,6 +207,9 @@ pub struct RenderMaterialManager {
     /// Cached view of the SSBO contents, indexed by slot. Uploaded into
     /// `buffer` when `upload` is called.
     gpu_data: Vec<GpuMaterial>,
+    custom_buffer: vk::Buffer,
+    custom_memory: vk::DeviceMemory,
+    custom_gpu_data: Vec<GpuCustomMaterial>,
     /// Dirty bits: `dirty_slots[slot] = true` means the GPU data at
     /// this slot needs to be re-uploaded.
     dirty_slots: Vec<bool>,
@@ -220,6 +230,16 @@ impl RenderMaterialManager {
             MemoryProperties::DEVICE_LOCAL,
         )
         .context("RenderMaterialManager::new: create SSBO")?;
+
+        let custom_total = (std::mem::size_of::<GpuCustomMaterial>() as vk::DeviceSize)
+            * (MATERIAL_SSBO_MAX as vk::DeviceSize);
+        let (custom_buffer, custom_memory) = buffer::create_buffer(
+            context,
+            custom_total,
+            BufferUsage::STORAGE_BUFFER | BufferUsage::TRANSFER_DST,
+            MemoryProperties::DEVICE_LOCAL,
+        )
+        .context("RenderMaterialManager::new: create custom SSBO")?;
 
         let gpu_data = vec![
             GpuMaterial {
@@ -251,6 +271,9 @@ impl RenderMaterialManager {
             buffer,
             memory,
             gpu_data,
+            custom_buffer,
+            custom_memory,
+            custom_gpu_data: vec![GpuCustomMaterial::default(); MATERIAL_SSBO_MAX as usize],
             dirty_slots,
             destroyed: false,
         })
@@ -315,6 +338,25 @@ impl RenderMaterialManager {
         self.buffer
     }
 
+    /// Underlying custom material parameters SSBO (`set 0, binding 5`).
+    pub fn custom_buffer(&self) -> vk::Buffer {
+        self.custom_buffer
+    }
+
+    /// Update custom shader parameters (`[[vk::binding(5, 0)]]`) for an existing material.
+    pub fn set_custom_params(
+        &mut self,
+        handle: MaterialHandle,
+        custom: GpuCustomMaterial,
+    ) -> anyhow::Result<()> {
+        let slot = self.slot_of(handle).ok_or_else(|| {
+            anyhow::anyhow!("RenderMaterialManager::set_custom_params: unknown handle {handle:?}")
+        })?;
+        self.custom_gpu_data[slot as usize] = custom;
+        self.dirty_slots[slot as usize] = true;
+        Ok(())
+    }
+
     /// Uploads all dirty slots to the device. P0 implementation uploads
     /// the entire SSBO (cheap because the buffer is small — 1024 * 48B =
     /// 48KB). A future pass uploads only the dirty range and keeps a
@@ -338,6 +380,19 @@ impl RenderMaterialManager {
             )
         }
         .context("RenderMaterialManager::upload")?;
+        let custom_size = self.custom_gpu_data.len() * std::mem::size_of::<GpuCustomMaterial>();
+        let custom_bytes: &[u8] = bytemuck::cast_slice(&self.custom_gpu_data);
+        unsafe {
+            buffer::upload_to_buffer(
+                context,
+                command_pool,
+                graphics_queue,
+                self.custom_buffer,
+                custom_size as vk::DeviceSize,
+                custom_bytes,
+            )
+        }
+        .context("RenderMaterialManager::upload custom")?;
         for d in self.dirty_slots.iter_mut() {
             *d = false;
         }
@@ -364,6 +419,7 @@ impl RenderMaterialManager {
                 alpha_mode: MaterialAlphaMode::Mask.as_shader_u32(),
                 alpha_pad: [0.0; 2],
             };
+            self.custom_gpu_data[slot as usize] = GpuCustomMaterial::default();
             self.dirty_slots[slot as usize] = true;
             self.slots[slot as usize] = None;
             self.free_list.push(slot);
@@ -395,6 +451,14 @@ impl RenderMaterialManager {
         if !self.memory.is_null() {
             unsafe { device.free_memory(self.memory, None) };
             self.memory = vk::DeviceMemory::null();
+        }
+        if !self.custom_buffer.is_null() {
+            unsafe { device.destroy_buffer(self.custom_buffer, None) };
+            self.custom_buffer = vk::Buffer::null();
+        }
+        if !self.custom_memory.is_null() {
+            unsafe { device.free_memory(self.custom_memory, None) };
+            self.custom_memory = vk::DeviceMemory::null();
         }
         self.destroyed = true;
     }

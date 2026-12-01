@@ -209,6 +209,9 @@ pub struct GraphRenderer {
     /// `ForwardPass` optional pass disabled/not ready when 1×1 placeholder texture set.
     placeholders: crate::placeholder::ForwardPlaceholders,
     color_format: vk::Format,
+    start_time: std::time::Instant,
+    last_frame_time: std::time::Instant,
+    frame_counter: u32,
     /// ECS UI overlay (window / offscreen) and outside host UI overlay layer host (#583, #597).
     ui_host: UiOverlayHost,
     /// Optional NVIDIA NRD runtime instance (`NRD.dll` / `libNRD.so`).
@@ -433,6 +436,7 @@ impl GraphRenderer {
             .unwrap_or(0);
         let bindless = texture_manager.bindless_mut();
         let materials_buffer = material_manager.buffer();
+        let custom_materials_buffer = material_manager.custom_buffer();
 
         let brdf_handle = bindless
             .register(ibl.brdf_image_view())
@@ -454,6 +458,7 @@ impl GraphRenderer {
                 bindless.set,
                 bindless.layout,
                 materials_buffer,
+                custom_materials_buffer,
                 &frame_ubo_buffers,
                 brdf_handle.0,
                 scene_scope.descriptor_set,
@@ -610,6 +615,9 @@ impl GraphRenderer {
             shadow_sampler,
             placeholders,
             color_format,
+            start_time: std::time::Instant::now(),
+            last_frame_time: std::time::Instant::now(),
+            frame_counter: 0,
             ui_host: UiOverlayHost::default(),
             #[cfg(feature = "nrd")]
             nrd_runtime: crate::nrd::NrdRuntime::try_init(),
@@ -645,6 +653,23 @@ impl GraphRenderer {
 
     pub fn context(&self) -> &VulkanContext {
         &self.runtime.context
+    }
+
+    /// Insert a custom fullscreen post-process pass immediately before [`PostPass`](crate::post::PostPass).
+    pub fn add_fullscreen_pass(&mut self, name: impl Into<String>, frag_spv: Vec<u8>) -> bool {
+        let pass = Box::new(crate::graphics::FullscreenShaderPass::new(name, frag_spv));
+        self.graph.insert_pass_before::<crate::post::PostPass>(pass)
+    }
+
+    /// Insert a custom compute pass immediately before [`PostPass`](crate::post::PostPass).
+    pub fn add_compute_pass(&mut self, name: impl Into<String>, comp_spv: Vec<u8>) -> bool {
+        let pass = Box::new(crate::graphics::ComputeShaderPass::new(name, comp_spv));
+        self.graph.insert_pass_before::<crate::post::PostPass>(pass)
+    }
+
+    /// Remove all custom passes matching `name` from the render graph.
+    pub fn remove_custom_pass(&mut self, name: &str) -> usize {
+        self.graph.remove_passes_by_name(name)
     }
     pub fn context_arc(&self) -> Arc<VulkanContext> {
         self.runtime.context.clone()
@@ -941,6 +966,7 @@ impl GraphRenderer {
             .unwrap_or(0);
         let bindless = texture_manager.bindless_mut();
         let materials_buffer = material_manager.buffer();
+        let custom_materials_buffer = material_manager.custom_buffer();
 
         let brdf_handle = bindless
             .register(ibl.brdf_image_view())
@@ -958,6 +984,7 @@ impl GraphRenderer {
                 bindless.set,
                 bindless.layout,
                 materials_buffer,
+                custom_materials_buffer,
                 &frame_ubo_buffers,
                 brdf_handle.0,
                 scene_scope.descriptor_set,
@@ -1117,6 +1144,9 @@ impl GraphRenderer {
             shadow_sampler,
             placeholders,
             color_format,
+            start_time: std::time::Instant::now(),
+            last_frame_time: std::time::Instant::now(),
+            frame_counter: 0,
             ui_host: UiOverlayHost::default(),
             #[cfg(feature = "nrd")]
             nrd_runtime: crate::nrd::NrdRuntime::try_init(),
@@ -2451,6 +2481,22 @@ impl GraphRenderer {
             vp
         };
         frame_data.prev_view_proj = self.temporal.prev_camera_view_proj.unwrap_or(prev_vp);
+        let now = std::time::Instant::now();
+        let auto_dt = now
+            .saturating_duration_since(self.last_frame_time)
+            .as_secs_f32()
+            .min(0.1);
+        self.last_frame_time = now;
+        if frame_data.time == 0.0 {
+            frame_data.time = now.saturating_duration_since(self.start_time).as_secs_f32();
+        }
+        if frame_data.delta_time == 0.0 {
+            frame_data.delta_time = auto_dt;
+        }
+        if frame_data.frame_index == 0 {
+            frame_data.frame_index = self.frame_counter;
+        }
+        self.frame_counter = self.frame_counter.wrapping_add(1);
         let light_view_proj = *light_view_proj;
         let light_view_proj1 = *light_view_proj1;
         let shadow_split = *shadow_split;

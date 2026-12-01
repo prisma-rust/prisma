@@ -327,21 +327,40 @@ impl GraphRenderer {
         Ok(())
     }
 
-    /// Register a custom fragment shader SPIR-V module with [`ForwardPass`],
+    /// Register a custom shader program (optional vertex + optional fragment SPIR-V) with [`ForwardPass`],
     /// returning a deduplicated [`ShaderHandle`](crate::ShaderHandle).
-    pub fn register_custom_shader(&mut self, spv: Vec<u8>) -> anyhow::Result<crate::ShaderHandle> {
-        anyhow::ensure!(
-            spv.len() >= 20 && spv.len().is_multiple_of(4),
-            "invalid SPIR-V bytecode length ({})",
-            spv.len()
-        );
-        let magic = u32::from_le_bytes([spv[0], spv[1], spv[2], spv[3]]);
-        anyhow::ensure!(magic == 0x0723_0203, "invalid SPIR-V magic: 0x{magic:08x}");
+    pub fn register_custom_shader_program(
+        &mut self,
+        vert_spv: Option<Vec<u8>>,
+        frag_spv: Option<Vec<u8>>,
+    ) -> anyhow::Result<crate::ShaderHandle> {
+        let validate = |spv: &[u8]| -> anyhow::Result<()> {
+            anyhow::ensure!(
+                spv.len() >= 20 && spv.len().is_multiple_of(4),
+                "invalid SPIR-V bytecode length ({})",
+                spv.len()
+            );
+            let magic = u32::from_le_bytes([spv[0], spv[1], spv[2], spv[3]]);
+            anyhow::ensure!(magic == 0x0723_0203, "invalid SPIR-V magic: 0x{magic:08x}");
+            Ok(())
+        };
+        if let Some(v) = vert_spv.as_deref() {
+            validate(v)?;
+        }
+        if let Some(f) = frag_spv.as_deref() {
+            validate(f)?;
+        }
         let fp = self
             .graph
             .pass_mut::<ForwardPass>()
             .context("GraphRenderer: ForwardPass not registered")?;
-        Ok(fp.register_custom_shader(spv))
+        Ok(fp.register_shader_program(vert_spv, frag_spv))
+    }
+
+    /// Register a custom fragment shader SPIR-V module with [`ForwardPass`],
+    /// returning a deduplicated [`ShaderHandle`](crate::ShaderHandle).
+    pub fn register_custom_shader(&mut self, spv: Vec<u8>) -> anyhow::Result<crate::ShaderHandle> {
+        self.register_custom_shader_program(None, Some(spv))
     }
 
     pub fn apply_asset_requests(
@@ -413,9 +432,17 @@ impl GraphRenderer {
                         alpha_mode: mat.alpha_mode,
                         alpha_cutoff: mat.alpha_cutoff,
                     };
-                    self.register_material(input)
-                        .ok()
-                        .and_then(|h| self.material_slot(h))
+                    self.register_material(input).ok().and_then(|h| {
+                        if mat.custom_params != [[0.0; 4]; 8] {
+                            let _ = self.material_manager.set_custom_params(
+                                h,
+                                crate::managers::GpuCustomMaterial {
+                                    params: mat.custom_params,
+                                },
+                            );
+                        }
+                        self.material_slot(h)
+                    })
                 })
                 .collect();
             let material_slot = material_slots.iter().find_map(|slot| *slot);
@@ -434,15 +461,18 @@ impl GraphRenderer {
                 None => (None, None),
             };
 
-            let shader_handle = match &req.shader {
-                Some(spv) => match self.register_custom_shader(spv.clone()) {
+            let shader_handle = if req.shader.is_some() || req.vertex_shader.is_some() {
+                match self
+                    .register_custom_shader_program(req.vertex_shader.clone(), req.shader.clone())
+                {
                     Ok(handle) => Some(handle),
                     Err(e) => {
                         log::warn!("apply_asset_requests: custom shader registration failed: {e}");
                         None
                     }
-                },
-                None => None,
+                }
+            } else {
+                None
             };
 
             results.push(crate::asset_bridge::AssetResolveResult {

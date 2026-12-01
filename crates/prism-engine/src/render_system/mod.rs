@@ -243,6 +243,9 @@ pub fn extract_frame_packet_into_with_shadow_cascades_and_render_height(
         &mut packet.scene,
     );
 
+    let mut immediate_draws = Vec::new();
+    crate::graphics::Graphics::drain_into(world, &mut immediate_draws);
+
     let scene_view = scene::SceneReadView::new(world);
     let camera_frustums: Vec<prism_render::culling::Frustum> = packet
         .scene
@@ -257,6 +260,7 @@ pub fn extract_frame_packet_into_with_shadow_cascades_and_render_height(
         &mut packet.draw_items,
         &mut packet.bone_matrices,
     );
+    packet.draw_items.append(&mut immediate_draws);
     prism_render::sort_draw_items(&mut packet.draw_items, packet.scene.eye.to_array());
     let light_view_projs = if packet.scene.shadow_cascade_count > 1 {
         [
@@ -588,6 +592,9 @@ fn collect_scene_changes_into(
             }
         }
     }
+    let mut immediate_draws = Vec::new();
+    crate::graphics::Graphics::drain_into(world, &mut immediate_draws);
+
     let scene_view = scene::SceneReadView::new(world);
     out.cameras = scene_view.cameras(surface_rotation, display_aspect);
 

@@ -40,6 +40,10 @@ public struct FrameUBO
     // stage reprojects the previous model position with this to produce the
     // per-object motion vector written to SV_Target2.
     public float4x4 prevViewProj;    // offset 368..431
+    public float    time;            // offset 432: elapsed seconds
+    public float    deltaTime;       // offset 436: frame delta seconds
+    public uint     frameIndex;      // offset 440: monotonic frame counter
+    public float    _pad4;           // offset 444..447: 16-byte struct tail
 };
 
 // Vertex stream matching mesh.vert input locations 0..4.

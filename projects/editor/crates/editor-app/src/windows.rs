@@ -4,8 +4,12 @@ use prism_ui::elements::text;
 use prism_ui::prelude::*;
 
 use crate::commands::{EditorCommand, LayoutPreset};
+use crate::frame_debugger::{
+    build_frame_debugger_body, handle_frame_debugger_action, FrameDebuggerState,
+};
 use crate::i18n::EditorI18n;
 use crate::panels::PanelRegistry;
+use crate::profiler::{build_profiler_body, handle_profiler_action, ProfilerState};
 use crate::toolchain::{ExternalToolsConfig, ToolProbe};
 
 /// Tool windows that are not contributed by the panel registry.
@@ -13,6 +17,7 @@ pub const TOOL_WINDOWS: &[(&str, &str)] = &[
     ("console", "window.console"),
     ("game", "window.game"),
     ("profiler", "window.profiler"),
+    ("frame_debugger", "window.frame_debugger"),
     ("lighting", "window.lighting"),
     ("audio_mixer", "window.audio_mixer"),
     ("animation", "window.animation"),
@@ -123,30 +128,59 @@ pub struct ProjectSettingsCtx<'a> {
     pub status_message: Option<&'a str>,
 }
 
-/// Render a placeholder tool window body for `window_id` if it is one of the
+/// Read-only context passed to secondary tool windows.
+pub struct ToolWindowCtx<'a> {
+    pub settings: Option<&'a ProjectSettingsCtx<'a>>,
+    pub profiler: &'a ProfilerState,
+    pub frame_debugger: &'a FrameDebuggerState,
+    pub simulation_paused: bool,
+}
+
+/// Render a tool window body for `window_id` if it is one of the
 /// secondary tool panels; returns `None` for core panels handled by the registry.
 pub fn build_tool_window(
     window_id: &str,
     theme: &Theme,
     i18n: &EditorI18n,
-    settings_ctx: Option<&ProjectSettingsCtx<'_>>,
+    ctx: &ToolWindowCtx<'_>,
 ) -> Option<ElementBox> {
     match window_id {
         "console" => Some(build_console(theme, i18n)),
         "game" => Some(build_game(theme, i18n)),
-        "profiler" => Some(build_profiler(theme, i18n)),
+        "profiler" => Some(build_profiler_body(
+            theme,
+            i18n.t("window.profiler"),
+            ctx.profiler,
+            ctx.simulation_paused,
+        )),
+        "frame_debugger" => Some(build_frame_debugger_body(
+            theme,
+            i18n.t("window.frame_debugger"),
+            ctx.frame_debugger,
+            ctx.simulation_paused,
+        )),
         "lighting" => Some(build_lighting(theme, i18n)),
         "audio_mixer" => Some(build_audio_mixer(theme, i18n)),
         "animation" => Some(build_animation(theme, i18n)),
         "package_manager" => Some(build_package_manager(theme, i18n)),
-        "project_settings" => Some(build_project_settings(theme, i18n, settings_ctx)),
-        "build_settings" => Some(build_build_settings(theme, i18n, settings_ctx)),
+        "project_settings" => Some(build_project_settings(theme, i18n, ctx.settings)),
+        "build_settings" => Some(build_build_settings(theme, i18n, ctx.settings)),
         _ => None,
     }
 }
 
-/// Translate Project Settings / Build Settings UI actions into [`EditorCommand`]s.
-pub fn handle_tool_window_action(action: &UiAction, cmds: &mut Vec<EditorCommand>) -> bool {
+/// Translate tool window UI actions into [`EditorCommand`]s.
+pub fn handle_tool_window_action(
+    action: &UiAction,
+    profiler: &ProfilerState,
+    frame_debugger: &FrameDebuggerState,
+    cmds: &mut Vec<EditorCommand>,
+) -> bool {
+    if handle_profiler_action(action, profiler, cmds)
+        || handle_frame_debugger_action(action, frame_debugger, cmds)
+    {
+        return true;
+    }
     match action {
         UiAction::TextChanged { key, text } => {
             if *key == "settings:rustc_path".into_node_key() {
@@ -290,15 +324,6 @@ fn build_game(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
                 .bg(theme.bg)
                 .child(text(theme.muted, theme.font_size, "MainCamera Preview")),
         )
-}
-
-fn build_profiler(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
-    panel_shell(theme, i18n.t("window.profiler"))
-        .child(info_row(theme, "CPU Frame", "2.41 ms"))
-        .child(info_row(theme, "GPU Frame", "4.18 ms"))
-        .child(info_row(theme, "UI Overlay", "0.38 ms"))
-        .child(info_row(theme, "Draw Calls", "142"))
-        .child(info_row(theme, "VRAM Allocated", "312 MB"))
 }
 
 fn build_lighting(theme: &Theme, i18n: &EditorI18n) -> ElementBox {

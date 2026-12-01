@@ -477,10 +477,9 @@ impl WindowLayout {
             pos,
             new_split_id,
             new_node.clone(),
-        ) {
-            if self.main_root.is_empty() {
-                self.main_root = new_node;
-            }
+        ) && self.main_root.is_empty()
+        {
+            self.main_root = new_node;
         }
     }
 

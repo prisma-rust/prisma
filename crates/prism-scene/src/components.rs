@@ -239,6 +239,9 @@ pub struct MeshRenderer {
     /// Optional custom fragment shader asset path (`.frag.spv` / `.slang`).
     /// Empty uses the built-in PBR fragment shader (`scene_frag.frag.spv`).
     pub shader_path: String,
+    /// Optional custom vertex shader asset path (`.vert.spv`).
+    /// Empty uses the built-in mesh vertex shader (`mesh_vert.vert.spv`).
+    pub vertex_shader_path: String,
     /// Shadow casting mode = `Renderer.shadowCastingMode`.
     ///
     /// Determines whether object writes shadow map, whether it appears in camera main pass (`ShadowsOnly` only projects).
@@ -270,6 +273,7 @@ impl Default for MeshRenderer {
             material_path: String::new(),
             material_paths: Vec::new(),
             shader_path: String::new(),
+            vertex_shader_path: String::new(),
             shadow_casting_mode: ShadowCastingMode::default(),
             cull_mode: CullMode::default(),
             render_queue: RenderQueue::default(),
@@ -3086,6 +3090,8 @@ pub struct SkinnedMeshRenderer {
     pub material_path: String,
     /// Optional custom fragment shader asset path (`.frag.spv` / `.slang`).
     pub shader_path: String,
+    /// Optional custom vertex shader asset path (`.vert.spv`).
+    pub vertex_shader_path: String,
     /// Shadow casting mode (same as [`MeshRenderer`]).
     pub shadow_casting_mode: ShadowCastingMode,
 }
@@ -3104,6 +3110,7 @@ impl SkinnedMeshRenderer {
             material_path: self.material_path.clone(),
             material_paths: self.material_paths.clone(),
             shader_path: self.shader_path.clone(),
+            vertex_shader_path: self.vertex_shader_path.clone(),
             shadow_casting_mode: self.shadow_casting_mode,
             ..MeshRenderer::default()
         }

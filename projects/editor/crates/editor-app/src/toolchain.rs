@@ -470,7 +470,12 @@ fn default_project_root() -> PathBuf {
             return p;
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "editor discovers project root from cwd"
+    )]
+    let cwd = std::env::current_dir();
+    cwd.unwrap_or_else(|_| PathBuf::from("."))
 }
 
 #[cfg(test)]

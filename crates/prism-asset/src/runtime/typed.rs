@@ -125,6 +125,11 @@ impl MaterialAsset {
     pub fn alpha_cutoff(&self) -> f32 {
         self.info.alpha_cutoff
     }
+
+    /// Optional custom shader parameter vectors (`[[vk::binding(5, 0)]]`).
+    pub fn custom_params(&self) -> &[[f32; 4]; 8] {
+        &self.info.custom_params
+    }
 }
 
 impl Asset for MaterialAsset {

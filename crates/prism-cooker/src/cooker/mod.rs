@@ -1137,6 +1137,7 @@ type IntermediateMaterial = (
     MaterialAlphaMode,
     f32,
     [Option<String>; 5],
+    [[f32; 4]; 8],
 );
 
 impl MaterialCooker {
@@ -1185,7 +1186,17 @@ impl MaterialCooker {
             }
         }
 
-        Some((scalars, alpha_mode, alpha_cutoff, tex_paths))
+        let mut custom_params = [[0.0f32; 4]; 8];
+        if pos + 128 <= data.len() {
+            for vec4 in &mut custom_params {
+                for c in vec4.iter_mut() {
+                    *c = f32::from_le_bytes(data[pos..pos + 4].try_into().ok()?);
+                    pos += 4;
+                }
+            }
+        }
+
+        Some((scalars, alpha_mode, alpha_cutoff, tex_paths, custom_params))
     }
 
     fn write_rmat(
@@ -1193,6 +1204,7 @@ impl MaterialCooker {
         tex_ids: &[Option<AssetId>; 5],
         alpha_mode: MaterialAlphaMode,
         alpha_cutoff: f32,
+        custom_params: &[[f32; 4]; 8],
     ) -> Vec<u8> {
         let mut buf = Vec::with_capacity(5 + MATERIAL_SCALAR_SIZE + 5 + 5 * 9);
         buf.extend_from_slice(RMAT_MAGIC);
@@ -1211,6 +1223,13 @@ impl MaterialCooker {
                 None => buf.push(0),
             }
         }
+        if *custom_params != [[0.0f32; 4]; 8] {
+            for vec4 in custom_params {
+                for c in vec4 {
+                    buf.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
         buf
     }
 }
@@ -1225,7 +1244,7 @@ impl Cooker for MaterialCooker {
     }
 
     fn cook(&self, ctx: &CookContext) -> Result<CookResult, CookError> {
-        let (scalars, alpha_mode, alpha_cutoff, tex_paths) =
+        let (scalars, alpha_mode, alpha_cutoff, tex_paths, custom_params) =
             Self::parse_intermediate(ctx.imported_data).ok_or_else(|| {
                 CookError::CookFailed("Invalid material intermediate: missing RMATI header".into())
             })?;
@@ -1249,7 +1268,8 @@ impl Cooker for MaterialCooker {
             }
         }
 
-        let cooked_data = Self::write_rmat(&scalars, &tex_ids, alpha_mode, alpha_cutoff);
+        let cooked_data =
+            Self::write_rmat(&scalars, &tex_ids, alpha_mode, alpha_cutoff, &custom_params);
 
         Ok(CookResult {
             cooked_data,

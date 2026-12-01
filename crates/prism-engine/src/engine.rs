@@ -23,6 +23,29 @@
 
 use prism_ecs::World;
 
+/// Engine-level project simulation pause and single-frame step control.
+///
+/// Unlike setting `time_scale = 0`, pausing halts fixed-step physics,
+/// gameplay schedules, timers, and audio playback while keeping host/editor UI
+/// input, scene hierarchy propagation, and rendering active.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SimulationControl {
+    pub paused: bool,
+    pub step_frames: u32,
+}
+
+impl SimulationControl {
+    /// Consume one pending single-frame step if paused.
+    pub fn consume_step(&mut self) -> bool {
+        if self.paused && self.step_frames > 0 {
+            self.step_frames -= 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl crate::scene::EnvironmentProvider for prism_asset::runtime::ResourceManager {
     fn load_environment(&mut self, asset_path: &str) -> Option<Vec<u8>> {
         if crate::asset_paths::loose_assets_enabled() {
@@ -375,6 +398,35 @@ impl Engine {
         };
     }
 
+    /// Synchronize [`crate::ui::UiInputState`] from the current platform input snapshot.
+    pub fn sync_ui_input(&mut self, input_manager: &InputManager) {
+        let pos = input_manager.mouse_position();
+        let mapping = self
+            .world
+            .get_resource::<crate::ui::UiScreenMapping>()
+            .copied()
+            .unwrap_or_default();
+        let cursor = mapping.window_to_layout([pos[0] as f32, pos[1] as f32]);
+        self.world.insert_resource(crate::ui::UiInputState {
+            cursor_pos: cursor,
+            left_clicked: input_manager.mouse_just_pressed(crate::input::MouseButton::Left),
+            left_held: input_manager.mouse_held(crate::input::MouseButton::Left),
+            left_released: input_manager.mouse_just_released(crate::input::MouseButton::Left),
+            right_clicked: input_manager.mouse_just_pressed(crate::input::MouseButton::Right),
+            scroll_delta: [0.0, input_manager.scroll_delta() as f32],
+            shift_held: input_manager.key_held(crate::input::KeyCode::ShiftLeft)
+                || input_manager.key_held(crate::input::KeyCode::ShiftRight),
+            ctrl_held: input_manager.key_held(crate::input::KeyCode::ControlLeft)
+                || input_manager.key_held(crate::input::KeyCode::ControlRight),
+            pressed_keys: input_manager.pressed_keys().to_vec(),
+        });
+    }
+
+    /// Merge external UI overlay quads into the world's UI draw queue.
+    pub fn merge_ui_quads(&mut self) {
+        crate::ui::merge_external_quads(&mut self.world);
+    }
+
     /// Variable‑timestep per‑frame update: game logic, camera, input.
     ///
     /// Update · UE `Tick()`.
@@ -400,26 +452,7 @@ impl Engine {
         );
         crate::scene::systems::camera2d::camera_2d_system(&mut self.world, dt);
 
-        let pos = input_manager.mouse_position();
-        let mapping = self
-            .world
-            .get_resource::<crate::ui::UiScreenMapping>()
-            .copied()
-            .unwrap_or_default();
-        let cursor = mapping.window_to_layout([pos[0] as f32, pos[1] as f32]);
-        self.world.insert_resource(crate::ui::UiInputState {
-            cursor_pos: cursor,
-            left_clicked: input_manager.mouse_just_pressed(crate::input::MouseButton::Left),
-            left_held: input_manager.mouse_held(crate::input::MouseButton::Left),
-            left_released: input_manager.mouse_just_released(crate::input::MouseButton::Left),
-            right_clicked: input_manager.mouse_just_pressed(crate::input::MouseButton::Right),
-            scroll_delta: [0.0, input_manager.scroll_delta() as f32],
-            shift_held: input_manager.key_held(crate::input::KeyCode::ShiftLeft)
-                || input_manager.key_held(crate::input::KeyCode::ShiftRight),
-            ctrl_held: input_manager.key_held(crate::input::KeyCode::ControlLeft)
-                || input_manager.key_held(crate::input::KeyCode::ControlRight),
-            pressed_keys: input_manager.pressed_keys().to_vec(),
-        });
+        self.sync_ui_input(input_manager);
 
         let screen = self
             .world
@@ -654,5 +687,19 @@ mod fixed_update_tests {
             .expect("probe resource exists");
         assert_eq!(probe.runs, 2);
         assert_eq!(probe.pressed_edges, 1);
+    }
+
+    #[test]
+    fn simulation_control_consumes_single_steps_only_when_paused() {
+        let mut ctrl = super::SimulationControl::default();
+        assert!(!ctrl.consume_step());
+
+        ctrl.paused = true;
+        ctrl.step_frames = 2;
+        assert!(ctrl.consume_step());
+        assert_eq!(ctrl.step_frames, 1);
+        assert!(ctrl.consume_step());
+        assert_eq!(ctrl.step_frames, 0);
+        assert!(!ctrl.consume_step());
     }
 }

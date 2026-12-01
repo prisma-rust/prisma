@@ -54,6 +54,7 @@ pub mod gi;
 pub mod gizmo;
 pub mod gpu_timer;
 pub mod graph_renderer;
+pub mod graphics;
 pub mod ground_grid;
 /// Half-resolution ambient occlusion pass (building-block feature `gtao`).
 #[cfg(feature = "gtao")]
@@ -179,6 +180,7 @@ pub use gi::{
 };
 pub use gizmo::{Gizmo, GizmoInstance};
 pub use graph_renderer::{FrameCtx, FrameInput, GraphRenderer};
+pub use graphics::{ComputeShaderPass, CustomPassPush, FullscreenShaderPass};
 pub use ground_grid::GroundGrid;
 #[cfg(feature = "gtao")]
 pub use gtao::{GtaoFrameInputs, GtaoPass};

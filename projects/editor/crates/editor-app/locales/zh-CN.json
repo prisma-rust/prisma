@@ -19,6 +19,7 @@
     "console": "控制台",
     "game": "游戏视图",
     "profiler": "性能分析",
+    "frame_debugger": "帧调试器",
     "lighting": "光照设置",
     "audio_mixer": "混音器",
     "animation": "动画",

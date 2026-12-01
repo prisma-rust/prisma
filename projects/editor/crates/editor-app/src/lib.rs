@@ -5,11 +5,13 @@
 pub mod about;
 pub mod bridge;
 pub mod commands;
+pub mod frame_debugger;
 pub mod hot_reload;
 pub mod i18n;
 pub mod inspector;
 pub mod menus;
 pub mod panels;
+pub mod profiler;
 pub mod project_build;
 pub mod state;
 pub mod toolchain;
@@ -25,15 +27,17 @@ use prism_ui::prelude::*;
 
 use crate::about::{about_default_rect, build_about_body_localized, ABOUT_CLOSE_KEY};
 use crate::commands::{EditorCommand, LayoutPreset, ReversibleCommand, UndoStack};
+use crate::frame_debugger::FrameDebuggerState;
 use crate::hot_reload::ProjectHotReloader;
 use crate::i18n::EditorI18n;
 use crate::menus::{build_menus, menu_actions_to_commands};
 use crate::panels::{EditorPanel, EditorPlugin, PanelRegistry, PanelViewCtx};
+use crate::profiler::ProfilerState;
 use crate::project_build::{build_project_binary, SdkLayout};
 use crate::state::{EditorDocument, EditorSession};
 use crate::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::widgets::{editor_toolbar, toolbar_action_to_command};
-use crate::windows::ProjectSettingsCtx;
+use crate::windows::{ProjectSettingsCtx, ToolWindowCtx};
 
 pub use crate::state::{EditorEntity, GizmoMode};
 
@@ -83,6 +87,14 @@ pub struct EditorUiState {
     pub loaded_module_path: Option<PathBuf>,
     /// Last build / hot-reload / IDE launch status message.
     pub status_message: Option<String>,
+    /// Engine-level project simulation pause state (distinct from `time_scale = 0`).
+    pub simulation_paused: bool,
+    /// Pending single-frame simulation steps requested while paused.
+    pub step_frames_pending: u32,
+    /// Live Profiler and DeepTrace state.
+    pub profiler: ProfilerState,
+    /// Live Frame Debugger state.
+    pub frame_debugger: FrameDebuggerState,
 }
 
 std::thread_local! {
@@ -137,6 +149,10 @@ impl Default for EditorUiState {
             hot_reloader: ProjectHotReloader::default(),
             loaded_module_path: None,
             status_message: None,
+            simulation_paused: false,
+            step_frames_pending: 0,
+            profiler: ProfilerState::default(),
+            frame_debugger: FrameDebuggerState::default(),
         }
     }
 }
@@ -330,6 +346,91 @@ impl EditorUiState {
                 EditorCommand::HotReloadCode => self.perform_code_hot_reload(),
                 EditorCommand::HotReloadAssets => self.perform_asset_hot_reload(),
                 EditorCommand::HotReloadShaders => self.perform_shader_hot_reload(&[]),
+                EditorCommand::ToggleProjectPause => {
+                    self.simulation_paused = !self.simulation_paused;
+                }
+                EditorCommand::StepProjectFrame => {
+                    self.simulation_paused = true;
+                    self.step_frames_pending = self.step_frames_pending.saturating_add(1);
+                }
+                EditorCommand::SetProfilerTab(tab) => self.profiler.tab = tab,
+                EditorCommand::ToggleProfilerLive => {
+                    self.profiler.live = !self.profiler.live;
+                }
+                EditorCommand::ToggleDeepTrace => {
+                    self.profiler.deeptrace_enabled = !self.profiler.deeptrace_enabled;
+                    prism_engine::util::timing::set_live_trace_enabled(
+                        self.profiler.deeptrace_enabled,
+                    );
+                }
+                EditorCommand::ClearDeepTrace => {
+                    prism_engine::util::timing::clear_live_spans();
+                    self.profiler.clear_trace();
+                }
+                EditorCommand::SetDeepTraceFilter(filter) => {
+                    self.profiler.deeptrace_filter = filter;
+                }
+                EditorCommand::SelectDeepTraceFrame(frame) => {
+                    self.profiler.deeptrace_selected_frame = frame;
+                }
+                EditorCommand::ExportDeepTrace => {
+                    let out_path = self
+                        .toolchain
+                        .project_root
+                        .join("target/diag/deeptrace.json");
+                    match self.profiler.export_chrome_trace(&out_path) {
+                        Ok(count) => {
+                            self.profiler.export_status =
+                                Some(format!("Exported {count} spans to {}", out_path.display()));
+                        }
+                        Err(err) => {
+                            self.profiler.export_status = Some(format!("Export failed: {err}"));
+                        }
+                    }
+                }
+                EditorCommand::CaptureFrameDebugger => {
+                    self.simulation_paused = true;
+                    self.frame_debugger.capture_requested = true;
+                }
+                EditorCommand::SetFrameDebuggerTab(tab) => self.frame_debugger.tab = tab,
+                EditorCommand::SelectDebuggerPass(idx) => {
+                    self.frame_debugger.selected_pass = idx;
+                }
+                EditorCommand::SelectDebuggerDrawCall(idx) => {
+                    self.frame_debugger.selected_draw_call = idx;
+                }
+                EditorCommand::StepDebuggerDrawCall(delta) => {
+                    self.frame_debugger.step_draw_call(delta);
+                }
+                EditorCommand::ToggleDebuggerDrawRange => {
+                    self.frame_debugger.draw_range_enabled =
+                        !self.frame_debugger.draw_range_enabled;
+                    self.frame_debugger.sync_draw_range();
+                }
+                EditorCommand::ToggleDebuggerPassBypass(name) => {
+                    self.frame_debugger.toggle_bypass_pass(&name);
+                }
+                EditorCommand::SetDebuggerMaterialOverride(mode) => {
+                    self.frame_debugger.set_material_override(mode);
+                }
+                EditorCommand::ToggleDebuggerFreezeTemporal => {
+                    self.frame_debugger.toggle_freeze_temporal();
+                }
+                EditorCommand::ToggleDebuggerPessimisticBarrier => {
+                    self.frame_debugger.toggle_pessimistic_barrier();
+                }
+                EditorCommand::ResetDebuggerOverrides => {
+                    self.frame_debugger.reset_debug_control();
+                }
+                EditorCommand::TriggerPassDump => {
+                    let dir = self.toolchain.project_root.join("target/diag/passes");
+                    let target_frame = self.profiler.latest_stats.render_seq.saturating_add(1);
+                    self.frame_debugger.pending_pass_dump = Some((dir.clone(), target_frame));
+                    self.frame_debugger.status_message = Some(format!(
+                        "Pass dump queued for frame {target_frame} -> {}",
+                        dir.display()
+                    ));
+                }
             }
         }
     }
@@ -509,17 +610,20 @@ impl EditorUiState {
                     ide_probe: &self.ide_probe,
                     status_message: self.status_message.as_deref(),
                 };
+                let tool_ctx = ToolWindowCtx {
+                    settings: Some(&settings_ctx),
+                    profiler: &self.profiler,
+                    frame_debugger: &self.frame_debugger,
+                    simulation_paused: self.simulation_paused,
+                };
                 self.window_layout
                     .mount(ui, overlay, &theme, workspace, &mut |win_id, ui| {
                         if win_id.as_str() == "about" {
                             ui.mount(build_about_body_localized(&theme, i18n));
                         } else if !self.panels.mount_panel(win_id.as_str(), &view_ctx, ui) {
-                            if let Some(body) = windows::build_tool_window(
-                                win_id.as_str(),
-                                &theme,
-                                i18n,
-                                Some(&settings_ctx),
-                            ) {
+                            if let Some(body) =
+                                windows::build_tool_window(win_id.as_str(), &theme, i18n, &tool_ctx)
+                            {
                                 ui.mount(body);
                             }
                         }
@@ -594,7 +698,12 @@ impl EditorUiState {
                     cmds.push(cmd);
                     continue;
                 }
-                if windows::handle_tool_window_action(action, &mut cmds) {
+                if windows::handle_tool_window_action(
+                    action,
+                    &self.profiler,
+                    &self.frame_debugger,
+                    &mut cmds,
+                ) {
                     continue;
                 }
                 self.panels.handle_action(action, &view_ctx, &mut cmds);
@@ -651,7 +760,20 @@ fn frame_input_signature(screen: Vec2, input: &UiInput, state: &EditorUiState) -
     input.backspace_pressed.hash(&mut h);
     input.escape_pressed.hash(&mut h);
     state.session.playing.hash(&mut h);
+    state.simulation_paused.hash(&mut h);
     state.icons.get(IconKind::Menu).is_some().hash(&mut h);
+    if state.window_layout.is_window_open(&"profiler".into()) {
+        state.profiler.latest_stats.render_seq.hash(&mut h);
+        state.profiler.deeptrace_spans.len().hash(&mut h);
+    }
+    if state.window_layout.is_window_open(&"frame_debugger".into()) {
+        state
+            .frame_debugger
+            .report
+            .as_ref()
+            .map(|r| r.frame)
+            .hash(&mut h);
+    }
     h.finish()
 }
 
@@ -681,6 +803,63 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     world.insert_resource(state);
 }
 
+struct EditorFrameHook;
+
+impl prism_app::FrameHook for EditorFrameHook {
+    fn on_tick(
+        &mut self,
+        _window: &prism_app::PlatformWindow,
+        world: &mut prism_engine::ecs::World,
+        _settings: &mut prism_app::RenderSettings,
+        stats: &prism_app::RenderStats,
+        shared: &prism_app::RenderShared,
+    ) {
+        let mut paused = false;
+        let mut step_pending = 0;
+        if let Some(state) = world.get_resource_mut::<EditorUiState>() {
+            state.profiler.push_stats(stats);
+            if state.profiler.deeptrace_enabled {
+                let spans = prism_engine::util::timing::drain_live_spans();
+                state.profiler.push_trace_spans(spans);
+            }
+            if state.frame_debugger.capture_requested {
+                shared.request_graph_report();
+                state.frame_debugger.capture_requested = false;
+            }
+            if let Some(report) = shared.read_graph_report() {
+                let is_newer = state
+                    .frame_debugger
+                    .report
+                    .as_ref()
+                    .is_none_or(|prev| report.frame != prev.frame);
+                if is_newer {
+                    let count = report.draw_calls.len();
+                    state.frame_debugger.report = Some(report);
+                    if !state.frame_debugger.draw_range_enabled {
+                        state.frame_debugger.draw_range_end = count;
+                    }
+                }
+            }
+            if state.frame_debugger.dirty_debug_control {
+                shared.set_render_debug_control(state.frame_debugger.debug_control.clone());
+                state.frame_debugger.dirty_debug_control = false;
+            }
+            if let Some((dir, target_frame)) = state.frame_debugger.pending_pass_dump.take() {
+                shared.request_pass_dump(dir, target_frame, None);
+            }
+            paused = state.simulation_paused;
+            step_pending = std::mem::take(&mut state.step_frames_pending);
+        }
+        let mut sim = world
+            .get_resource::<prism_app::SimulationControl>()
+            .copied()
+            .unwrap_or_default();
+        sim.paused = paused;
+        sim.step_frames = sim.step_frames.saturating_add(step_pending);
+        world.insert_resource(sim);
+    }
+}
+
 /// Build the editor application.
 ///
 /// Uses [`prism_app::App::hosted`] rather than [`prism_app::app`]: the editor owns
@@ -690,7 +869,8 @@ pub fn build_app() -> prism_app::App {
     let mut app = prism_app::App::hosted(prism_app::load_config())
         .with_pointer_lock_policy(prism_app::PointerLockPolicy::Manual)
         .with_idle_throttling(true)
-        .with_subsystem(Subsystem::Render);
+        .with_subsystem(Subsystem::Render)
+        .with_frame_hook(EditorFrameHook);
     {
         let _state = prism_engine::util::timing::span("editor::state_default");
         let world = app.engine_mut().world_mut();
@@ -716,7 +896,7 @@ pub fn build_app() -> prism_app::App {
         world.insert_resource(uploads);
         world.insert_resource(prism_engine::ui::UploadedUiImages::default());
     }
-    app.add_system("editor::tick", editor_system);
+    app.add_host_system("editor::tick", editor_system);
     app
 }
 
