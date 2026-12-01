@@ -198,6 +198,8 @@ pub enum EditorCommand {
     SetTheme(ThemePreset),
     SetLocale(Locale),
     ToggleWindow(WindowId),
+    OpenWindow(WindowId),
+    ToggleToolbarStats,
     OpenAbout,
     CloseAbout,
     ResetLayout,

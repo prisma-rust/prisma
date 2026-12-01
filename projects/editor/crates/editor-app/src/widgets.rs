@@ -206,7 +206,18 @@ pub fn toolbar_toggle_icon(
         .child(prism_ui::elements::text(fg, theme.font_size, label_text))
 }
 
-/// Build the top editor toolbar (gizmo selectors, play toggle, undo/redo).
+/// Live performance telemetry displayed in the top toolbar pill when enabled.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToolbarTelemetry {
+    pub show: bool,
+    pub fps: f32,
+    pub cpu_ms: f32,
+    pub gpu_ms: Option<f32>,
+    pub editor_ui_ms: f32,
+    pub simulation_paused: bool,
+}
+
+/// Build the top editor toolbar (gizmo selectors, play toggle, undo/redo, live telemetry).
 pub fn editor_toolbar(
     icons: &IconSet,
     theme: &Theme,
@@ -214,8 +225,9 @@ pub fn editor_toolbar(
     playing: bool,
     can_undo: bool,
     can_redo: bool,
+    telemetry: ToolbarTelemetry,
 ) -> ElementBox {
-    row()
+    let mut bar = row()
         .height(Length::Px(36.0))
         .padding(Edges::symmetric(10.0, 4.0))
         .gap(6.0)
@@ -299,7 +311,44 @@ pub fn editor_toolbar(
                 if can_redo { "Redo" } else { "Redo (0)" },
             )
             .tooltip("Redo (Ctrl+Y)"),
-        )
+        );
+    if telemetry.show {
+        let gpu_text = telemetry
+            .gpu_ms
+            .map(|ms| format!("GPU {ms:.1}ms"))
+            .unwrap_or_else(|| "GPU n/a".to_string());
+        let sim_tag = if telemetry.simulation_paused {
+            " · PAUSED"
+        } else {
+            ""
+        };
+        let label = format!(
+            "{:.0} FPS · CPU {:.1}ms · {gpu_text} · UI {:.2}ms{sim_tag}",
+            telemetry.fps, telemetry.cpu_ms, telemetry.editor_ui_ms
+        );
+        bar = bar.child(divider(true)).child(
+            row()
+                .key("toolbar:open_debug_stats")
+                .padding(Edges::symmetric(9.0, 4.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .bg(theme.panel_alt)
+                .hover_bg(theme.row_hover)
+                .border(1.0, theme.border_subtle)
+                .radius(6.0)
+                .clickable()
+                .tooltip("Open Debug Stats window")
+                .child(prism_ui::elements::text(
+                    theme.text_soft,
+                    theme.font_size_small,
+                    label,
+                )),
+        );
+    }
+    bar.child(
+        toggle_button("toolbar:stats_toggle", "Stats", telemetry.show)
+            .tooltip("Toggle live FPS/CPU/GPU readout"),
+    )
 }
 
 /// Translate toolbar widget actions into [`EditorCommand`]s.
@@ -323,6 +372,10 @@ pub fn toolbar_action_to_command(action: &UiAction) -> Option<EditorCommand> {
                 Some(EditorCommand::Undo)
             } else if *key == "toolbar:redo".into_node_key() {
                 Some(EditorCommand::Redo)
+            } else if *key == "toolbar:stats_toggle".into_node_key() {
+                Some(EditorCommand::ToggleToolbarStats)
+            } else if *key == "toolbar:open_debug_stats".into_node_key() {
+                Some(EditorCommand::OpenWindow(WindowId::from("debug_stats")))
             } else {
                 None
             }

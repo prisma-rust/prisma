@@ -184,6 +184,7 @@ pub struct EditorSession {
     pub elapsed_time: f64,
     pub show_grid: bool,
     pub show_gizmos: bool,
+    pub show_toolbar_stats: bool,
 }
 
 impl Default for EditorSession {
@@ -195,6 +196,7 @@ impl Default for EditorSession {
             elapsed_time: 0.0,
             show_grid: false,
             show_gizmos: true,
+            show_toolbar_stats: true,
         }
     }
 }

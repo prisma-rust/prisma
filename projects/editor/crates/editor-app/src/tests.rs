@@ -400,3 +400,23 @@ fn editor_profiler_graphic_and_memory_modes_record_hitches_and_render() {
     assert_eq!(editor.profiler.hitch_count, 0);
     assert!(editor.profiler.recent_hitches.is_empty());
 }
+
+#[test]
+fn debug_stats_toolbar_toggle_and_standalone_window_work() {
+    let mut editor = EditorUiState::default();
+    assert!(editor.session.show_toolbar_stats);
+
+    editor.apply_commands(vec![EditorCommand::ToggleToolbarStats]);
+    assert!(!editor.session.show_toolbar_stats);
+
+    editor.apply_menu_actions(vec![MenuAction::Command("view.stats_bar".into())]);
+    assert!(editor.session.show_toolbar_stats);
+
+    editor.apply_commands(vec![EditorCommand::OpenWindow(WindowId::from(
+        "debug_stats",
+    ))]);
+    assert!(editor.window_layout.is_window_open(&"debug_stats".into()));
+
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    assert!(!editor.draw_list.commands.is_empty());
+}

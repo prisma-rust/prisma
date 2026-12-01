@@ -32,7 +32,7 @@ use crate::project::hot_reload::ProjectHotReloader;
 use crate::project::project_build::{build_project_binary, SdkLayout};
 use crate::project::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::state::{EditorDocument, EditorSession};
-use crate::widgets::{editor_toolbar, toolbar_action_to_command};
+use crate::widgets::{editor_toolbar, toolbar_action_to_command, ToolbarTelemetry};
 
 pub use crate::state::{EditorEntity, GizmoMode};
 
@@ -243,6 +243,14 @@ impl EditorUiState {
                     self.sync_all_window_titles();
                 }
                 EditorCommand::ToggleWindow(id) => self.window_layout.get_window(&id),
+                EditorCommand::OpenWindow(id) => {
+                    if !self.window_layout.is_window_open(&id) {
+                        self.window_layout.get_window(&id);
+                    }
+                }
+                EditorCommand::ToggleToolbarStats => {
+                    self.session.show_toolbar_stats = !self.session.show_toolbar_stats;
+                }
                 EditorCommand::OpenAbout => {
                     let rect = about_default_rect(&self.theme, self.last_viewport);
                     self.window_layout
@@ -582,6 +590,20 @@ impl EditorUiState {
                 self.session.playing,
                 self.undo.can_undo(),
                 self.undo.can_redo(),
+                ToolbarTelemetry {
+                    show: self.session.show_toolbar_stats,
+                    fps: self.profiler.latest_stats.fps,
+                    cpu_ms: self.profiler.latest_stats.frame_time_ms,
+                    gpu_ms: self
+                        .profiler
+                        .latest_stats
+                        .gpu_timings
+                        .as_ref()
+                        .filter(|g| g.supported)
+                        .map(|g| g.frame_or_total_ms()),
+                    editor_ui_ms: self.profiler.latest_editor.tick_ms,
+                    simulation_paused: self.simulation_paused,
+                },
             );
             let mut ui = UiContext::new(&mut self.tree);
             let root = ui.mount(
@@ -787,11 +809,16 @@ fn frame_input_signature(screen: Vec2, input: &UiInput, state: &EditorUiState) -
     input.backspace_pressed.hash(&mut h);
     input.escape_pressed.hash(&mut h);
     state.session.playing.hash(&mut h);
+    state.session.show_toolbar_stats.hash(&mut h);
     state.simulation_paused.hash(&mut h);
     state.icons.get(IconKind::Menu).is_some().hash(&mut h);
-    if state.window_layout.is_window_open(&"profiler".into()) {
+    if state.window_layout.is_window_open(&"profiler".into())
+        || state.window_layout.is_window_open(&"debug_stats".into())
+    {
         state.profiler.latest_stats.render_seq.hash(&mut h);
         state.profiler.deeptrace_spans.len().hash(&mut h);
+    } else if state.session.show_toolbar_stats {
+        (state.profiler.latest_stats.render_seq / 15).hash(&mut h);
     }
     if state.window_layout.is_window_open(&"frame_debugger".into()) {
         state

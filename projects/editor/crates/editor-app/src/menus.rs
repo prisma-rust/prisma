@@ -75,6 +75,7 @@ pub fn build_menus(
             [
                 "profiler",
                 "frame_debugger",
+                "debug_stats",
                 "lighting",
                 "audio_mixer",
                 "animation",
@@ -213,6 +214,11 @@ pub fn build_menus(
                 "view.gizmos",
                 ctx.session.show_gizmos,
             ))
+            .item(MenuEntry::checkbox(
+                "Show Stats Bar",
+                "view.stats_bar",
+                ctx.session.show_toolbar_stats,
+            ))
             .item(MenuEntry::separator())
             .item(MenuEntry::submenu(
                 ctx.i18n.t("menu.theme"),
@@ -312,6 +318,7 @@ pub fn menu_actions_to_commands(actions: Vec<MenuAction>) -> Vec<EditorCommand> 
                 "view.lang.zh-CN" => cmds.push(EditorCommand::SetLocale(Locale::ZhCn)),
                 "view.grid" => cmds.push(EditorCommand::ToggleGrid),
                 "view.gizmos" => cmds.push(EditorCommand::ToggleGizmos),
+                "view.stats_bar" => cmds.push(EditorCommand::ToggleToolbarStats),
                 cmd_str if cmd_str.starts_with("view.theme.") => {
                     let id = &cmd_str["view.theme.".len()..];
                     if let Some(preset) = ThemePreset::ALL.iter().find(|p| p.id() == id) {

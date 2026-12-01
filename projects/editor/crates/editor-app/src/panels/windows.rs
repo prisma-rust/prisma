@@ -19,6 +19,7 @@ pub const TOOL_WINDOWS: &[(&str, &str)] = &[
     ("game", "window.game"),
     ("profiler", "window.profiler"),
     ("frame_debugger", "window.frame_debugger"),
+    ("debug_stats", "window.debug_stats"),
     ("lighting", "window.lighting"),
     ("audio_mixer", "window.audio_mixer"),
     ("animation", "window.animation"),
@@ -161,6 +162,7 @@ pub fn build_tool_window(
             ctx.frame_debugger,
             ctx.simulation_paused,
         )),
+        "debug_stats" => Some(build_debug_stats(theme, i18n, ctx)),
         "lighting" => Some(build_lighting(theme, i18n)),
         "audio_mixer" => Some(build_audio_mixer(theme, i18n)),
         "animation" => Some(build_animation(theme, i18n)),
@@ -248,6 +250,14 @@ pub fn handle_tool_window_action(
                 cmds.push(EditorCommand::HotReloadShaders);
                 return true;
             }
+            if *key == "dbg:open_profiler".into_node_key() {
+                cmds.push(EditorCommand::OpenWindow(WindowId::from("profiler")));
+                return true;
+            }
+            if *key == "dbg:open_frame_debugger".into_node_key() {
+                cmds.push(EditorCommand::OpenWindow(WindowId::from("frame_debugger")));
+                return true;
+            }
             false
         }
         _ => false,
@@ -304,6 +314,72 @@ fn build_game(theme: &Theme, i18n: &EditorI18n) -> ElementBox {
                 .border(1.0, theme.border_subtle)
                 .bg(theme.bg)
                 .child(text(theme.muted, theme.font_size, "MainCamera Preview")),
+        )
+}
+
+fn build_debug_stats(theme: &Theme, i18n: &EditorI18n, ctx: &ToolWindowCtx<'_>) -> ElementBox {
+    let stats = &ctx.profiler.latest_stats;
+    let ed = &ctx.profiler.latest_editor;
+    let gpu_str = stats
+        .gpu_timings
+        .as_ref()
+        .filter(|g| g.supported)
+        .map(|g| {
+            format!(
+                "{:.2} ms (passes {:.2} ms)",
+                g.frame_or_total_ms(),
+                g.total_ms
+            )
+        })
+        .unwrap_or_else(|| "n/a".to_string());
+    let rss_str = ctx
+        .profiler
+        .memory
+        .process_rss_bytes
+        .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
+        .unwrap_or_else(|| "n/a".to_string());
+
+    panel_shell(theme, i18n.t("window.debug_stats"))
+        .child(info_row(
+            theme,
+            "FPS / CPU Frame",
+            &format!("{:.0} FPS · {:.2} ms", stats.fps, stats.frame_time_ms),
+        ))
+        .child(info_row(theme, "GPU Frame", &gpu_str))
+        .child(info_row(
+            theme,
+            "Editor UI Tick",
+            &format!(
+                "{:.2} ms ({} nodes · {} cmds)",
+                ed.tick_ms, ed.ui_nodes, ed.draw_commands
+            ),
+        ))
+        .child(info_row(theme, "Process RSS", &rss_str))
+        .child(info_row(
+            theme,
+            "Simulation",
+            if ctx.simulation_paused {
+                "Paused (Engine)"
+            } else {
+                "Running"
+            },
+        ))
+        .child(
+            row()
+                .width(Length::Percent(100.0))
+                .gap(6.0)
+                .child(toggle_button(
+                    "prof:pause_sim",
+                    if ctx.simulation_paused {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    },
+                    ctx.simulation_paused,
+                ))
+                .child(button("prof:step_sim", "Step"))
+                .child(button("dbg:open_profiler", "Profiler"))
+                .child(button("dbg:open_frame_debugger", "Frame Debugger")),
         )
 }
 
