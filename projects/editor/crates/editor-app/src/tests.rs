@@ -660,3 +660,154 @@ fn bridge_text_committed_tooltip_dwell_and_console_filter_work() {
     assert!(!editor.session.console_show_info);
     assert!(editor.session.console_logs.is_empty());
 }
+
+#[test]
+fn hci_text_navigation_status_bar_and_panel_quick_actions() {
+    let mut tree = prism_ui::tree::UiTree::new();
+    tree.begin_frame();
+    let mut ctx = UiContext::new(&mut tree);
+    ctx.mount(prism_ui::prelude::text_field("tf", "abcd", "hint"));
+    tree.compute_layout(Vec2::new(400.0, 100.0));
+    let rect = tree
+        .node(tree.node_by_key("tf".into_node_key()).unwrap())
+        .unwrap()
+        .computed_rect;
+    let center = Vec2::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    let _ = tree.process_input(&UiInput {
+        pointer_pos: center,
+        primary_just_pressed: true,
+        ..Default::default()
+    });
+    assert!(tree.is_text_input_focused());
+    let actions = tree.process_input(&UiInput {
+        pointer_pos: center,
+        pressed_keys: vec![UiKey::Home, UiKey::ArrowRight, UiKey::Delete],
+        ..Default::default()
+    });
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        UiAction::TextChanged { text, .. } if text == "acd"
+    )));
+    let _ = tree.process_input(&UiInput {
+        pointer_pos: center,
+        pressed_keys: vec![UiKey::Enter],
+        ..Default::default()
+    });
+    assert!(!tree.is_text_input_focused());
+
+    let mut editor = EditorUiState::default();
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    let initial_count = editor.doc.entities.len();
+
+    let add_rect = editor
+        .tree
+        .node(
+            editor
+                .tree
+                .node_by_key("hierarchy:add".into_node_key())
+                .expect("hierarchy add button"),
+        )
+        .unwrap()
+        .computed_rect;
+    let add_center = Vec2::new(add_rect.x + add_rect.w * 0.5, add_rect.y + add_rect.h * 0.5);
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: add_center,
+            primary_down: true,
+            primary_just_pressed: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: add_center,
+            primary_just_released: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert_eq!(editor.doc.entities.len(), initial_count + 1);
+
+    editor.apply_commands(vec![EditorCommand::SetSearchQuery("cam".into())]);
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+    let clear_rect = editor
+        .tree
+        .node(
+            editor
+                .tree
+                .node_by_key("hierarchy:clear_search".into_node_key())
+                .expect("hierarchy clear button"),
+        )
+        .unwrap()
+        .computed_rect;
+    let clear_center = Vec2::new(
+        clear_rect.x + clear_rect.w * 0.5,
+        clear_rect.y + clear_rect.h * 0.5,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: clear_center,
+            primary_down: true,
+            primary_just_pressed: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: clear_center,
+            primary_just_released: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert!(editor.session.search_query.is_empty());
+
+    let selected = editor.doc.selected_entity;
+    let view_ctx = crate::panels::PanelViewCtx {
+        doc: &editor.doc,
+        session: &editor.session,
+        theme: &editor.theme,
+        i18n: &editor.i18n,
+        icons: &editor.icons,
+        viewport_size: Vec2::new(1280.0, 720.0),
+    };
+    let mut cmds = Vec::new();
+    let mut inspector_panel = crate::panels::inspector_panel::InspectorPanel;
+    crate::panels::EditorPanel::handle_action(
+        &mut inspector_panel,
+        &UiAction::TextChanged {
+            key: "inspector:rename".into_node_key(),
+            text: "RenamedEntity".into(),
+        },
+        &view_ctx,
+        &mut cmds,
+    );
+    editor.apply_commands(cmds);
+    assert_eq!(
+        editor
+            .doc
+            .entities
+            .iter()
+            .find(|e| e.id == selected)
+            .map(|e| e.name.as_str()),
+        Some("RenamedEntity")
+    );
+
+    let before_grid = editor.session.show_grid;
+    let before_gizmos = editor.session.show_gizmos;
+    for key_str in ["toolbar:grid", "toolbar:gizmos", "toolbar:pause"] {
+        if let Some(cmd) =
+            crate::widgets::toolbar_action_to_command(&UiAction::Clicked(key_str.into_node_key()))
+        {
+            editor.apply_commands(vec![cmd]);
+        }
+    }
+    assert_ne!(editor.session.show_grid, before_grid);
+    assert_ne!(editor.session.show_gizmos, before_gizmos);
+}

@@ -2,7 +2,7 @@
 
 use prism_ui::prelude::*;
 
-use crate::commands::EditorCommand;
+use crate::commands::{DocCommand, EditorCommand};
 use crate::panels::{DockZone, EditorPanel, PanelViewCtx};
 use crate::widgets::{entity_row, panel_shell, search_bar};
 
@@ -35,8 +35,21 @@ impl EditorPanel for HierarchyPanel {
             .map(|(id, _, _, _, name)| (*id, name.clone()))
             .collect();
 
+        let mut action_row = row()
+            .gap(6.0)
+            .height(Length::Px(26.0))
+            .align(Align::Center)
+            .child(button("hierarchy:add", "+ New").height(Length::Px(22.0)))
+            .child(button("hierarchy:dup", "Dup").height(Length::Px(22.0)))
+            .child(button("hierarchy:del", "Del").height(Length::Px(22.0)));
+        if !query.is_empty() {
+            action_row = action_row
+                .child(button("hierarchy:clear_search", "Clear").height(Length::Px(22.0)));
+        }
+
         ui.mount(
             panel_shell("HIERARCHY", 8.0, 6.0)
+                .child(action_row)
                 .child(search_bar("hierarchy:search", query, "Filter..."))
                 .child(tree_view(
                     "hierarchy:tree",
@@ -60,6 +73,23 @@ impl EditorPanel for HierarchyPanel {
         out: &mut Vec<EditorCommand>,
     ) {
         match action {
+            UiAction::Clicked(key) if *key == "hierarchy:add".into_node_key() => {
+                let id = ctx.doc.next_entity_id();
+                out.push(EditorCommand::Doc(DocCommand::CreateEntity {
+                    id,
+                    name: format!("Entity_{id}"),
+                    parent: Some(1),
+                }));
+            }
+            UiAction::Clicked(key) if *key == "hierarchy:dup".into_node_key() => {
+                out.push(EditorCommand::DuplicateSelected);
+            }
+            UiAction::Clicked(key) if *key == "hierarchy:del".into_node_key() => {
+                out.push(EditorCommand::DeleteSelected);
+            }
+            UiAction::Clicked(key) if *key == "hierarchy:clear_search".into_node_key() => {
+                out.push(EditorCommand::SetSearchQuery(String::new()));
+            }
             UiAction::TextChanged { key, text } if *key == "hierarchy:search".into_node_key() => {
                 out.push(EditorCommand::SetSearchQuery(text.clone()));
             }

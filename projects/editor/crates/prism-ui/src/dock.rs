@@ -1248,18 +1248,27 @@ impl WindowLayout {
                                     } else {
                                         theme.muted
                                     };
-                                    ctx.mount(
-                                        row()
-                                            .key(DockNodeKey::tab(area.id, win_id))
-                                            .height(Length::Px(TAB_BAR_HEIGHT - 6.0))
-                                            .padding(Edges::symmetric(8.0, 2.0))
-                                            .gap(6.0)
-                                            .radius(5.0)
-                                            .align(Align::Center)
-                                            .justify(Justify::SpaceBetween)
-                                            .bg(tab_bg)
-                                            .child(text(text_color, theme.font_size_small, title)),
-                                    );
+                                    let mut tab = col()
+                                        .key(DockNodeKey::tab(area.id, win_id))
+                                        .height(Length::Px(TAB_BAR_HEIGHT - 6.0))
+                                        .padding(Edges::symmetric(8.0, 2.0))
+                                        .gap(2.0)
+                                        .radius(5.0)
+                                        .align(Align::Center)
+                                        .justify(Justify::SpaceBetween)
+                                        .bg(tab_bg)
+                                        .hover_bg(theme.row_hover)
+                                        .child(text(text_color, theme.font_size_small, title));
+                                    if is_active {
+                                        tab = tab.child(
+                                            col()
+                                                .width(Length::Percent(100.0))
+                                                .height(Length::Px(2.0))
+                                                .radius(1.0)
+                                                .bg(theme.accent),
+                                        );
+                                    }
+                                    ctx.mount(tab);
                                 }
                             });
                             ctx.mount(

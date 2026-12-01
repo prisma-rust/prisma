@@ -965,13 +965,26 @@ impl UiTree {
                         edit.backspace();
                         changed = true;
                     }
+                    for key in &input.pressed_keys {
+                        match key {
+                            UiKey::Delete => {
+                                edit.delete_forward();
+                                changed = true;
+                            }
+                            UiKey::ArrowLeft => edit.move_left(),
+                            UiKey::ArrowRight => edit.move_right(),
+                            UiKey::Home => edit.move_home(),
+                            UiKey::End => edit.move_end(),
+                            _ => {}
+                        }
+                    }
                     if changed {
                         self.actions.push(UiAction::TextChanged {
                             key: focused_key,
                             text: edit.text.clone(),
                         });
                     }
-                    if input.escape_pressed {
+                    if input.escape_pressed || input.pressed_keys.contains(&UiKey::Enter) {
                         self.focused_key = None;
                         self.actions.push(UiAction::FocusChanged(None));
                     }
@@ -1107,6 +1120,25 @@ impl UiTree {
             }
         }
 
+        if let Some(scroll) = self.scrollables.get(id) {
+            if scroll.vertical && scroll.content_size.y > rect.h + 1.0 && rect.h > 12.0 {
+                let track_h = (rect.h - 4.0).max(4.0);
+                let ratio = (rect.h / scroll.content_size.y).clamp(0.08, 1.0);
+                let thumb_h = (track_h * ratio).max(16.0).min(track_h);
+                let max_scroll = (scroll.content_size.y - rect.h).max(1.0);
+                let progress = (scroll.offset.y / max_scroll).clamp(0.0, 1.0);
+                let thumb_y = rect.y + 2.0 + (track_h - thumb_h) * progress;
+                out.push(UiDrawCommand::Quad {
+                    rect: Rect::new(rect.x + rect.w - 6.0, thumb_y, 4.0, thumb_h),
+                    color: Color::rgba(0.7, 0.72, 0.78, 0.35),
+                    border_color: Color::TRANSPARENT,
+                    border_width: 0.0,
+                    radius: 2.0,
+                    texture: None,
+                    material: None,
+                });
+            }
+        }
         if node.layout.clip_children {
             out.push(UiDrawCommand::PopClip);
         }

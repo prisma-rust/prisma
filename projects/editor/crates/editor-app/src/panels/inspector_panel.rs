@@ -25,13 +25,31 @@ impl EditorPanel for InspectorPanel {
 
     fn view(&self, ctx: &PanelViewCtx, ui: &mut UiContext) {
         let selected = ctx.doc.selected_entity;
-        let body = ctx
-            .doc
-            .selected_entity_ref()
-            .map(|e| build_inspector_ui(&ctx.doc.schema, e.id, &e.components))
-            .unwrap_or_else(|| muted_label("No entity selected"));
+        let (title, body) = match ctx.doc.selected_entity_ref() {
+            Some(ent) => (
+                format!("INSPECTOR · {} (#{selected})", ent.name),
+                col()
+                    .gap(8.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .height(Length::Px(28.0))
+                            .align(Align::Center)
+                            .child(muted_label("Name"))
+                            .child(
+                                text_field("inspector:rename", &ent.name, "Entity name...")
+                                    .width(Length::Grow(1.0)),
+                            ),
+                    )
+                    .child(build_inspector_ui(&ctx.doc.schema, ent.id, &ent.components)),
+            ),
+            None => (
+                "INSPECTOR".to_string(),
+                col().gap(8.0).child(muted_label("No entity selected")),
+            ),
+        };
 
-        ui.mount(panel_shell(format!("INSPECTOR (#{selected})"), 10.0, 8.0).child(body));
+        ui.mount(panel_shell(title, 10.0, 8.0).child(body));
     }
 
     fn handle_action(
@@ -41,6 +59,17 @@ impl EditorPanel for InspectorPanel {
         out: &mut Vec<EditorCommand>,
     ) {
         match action {
+            UiAction::TextChanged { key, text } if *key == "inspector:rename".into_node_key() => {
+                if let Some(ent) = ctx.doc.selected_entity_ref() {
+                    if !text.is_empty() && *text != ent.name {
+                        out.push(EditorCommand::Doc(DocCommand::RenameEntity {
+                            id: ent.id,
+                            old_name: ent.name.clone(),
+                            new_name: text.clone(),
+                        }));
+                    }
+                }
+            }
             UiAction::ValueChanged { key, value } => {
                 if let Some((comp, field, axis)) = find_matching_field(ctx, *key) {
                     out.push(EditorCommand::PreviewField {

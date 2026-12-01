@@ -182,6 +182,58 @@ impl TextEditable {
         self.cursor = prev;
     }
 
+    pub fn delete_forward(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
+        let cur = self.cursor.min(self.text.len());
+        if cur >= self.text.len() {
+            return;
+        }
+        let next = self.text[cur..]
+            .char_indices()
+            .nth(1)
+            .map(|(i, _)| cur + i)
+            .unwrap_or(self.text.len());
+        self.text.replace_range(cur..next, "");
+        self.cursor = cur;
+    }
+
+    pub fn move_left(&mut self) {
+        self.selection_anchor = None;
+        if self.cursor == 0 || self.text.is_empty() {
+            return;
+        }
+        self.cursor = self.text[..self.cursor.min(self.text.len())]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+    }
+
+    pub fn move_right(&mut self) {
+        self.selection_anchor = None;
+        let cur = self.cursor.min(self.text.len());
+        if cur >= self.text.len() {
+            return;
+        }
+        self.cursor = self.text[cur..]
+            .char_indices()
+            .nth(1)
+            .map(|(i, _)| cur + i)
+            .unwrap_or(self.text.len());
+    }
+
+    pub fn move_home(&mut self) {
+        self.selection_anchor = None;
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.selection_anchor = None;
+        self.cursor = self.text.len();
+    }
+
     fn delete_selection(&mut self) -> bool {
         if let Some(anchor) = self.selection_anchor.take() {
             let (a, b) = if anchor <= self.cursor {

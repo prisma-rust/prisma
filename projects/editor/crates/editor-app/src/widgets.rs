@@ -215,6 +215,75 @@ pub struct ToolbarTelemetry {
     pub gpu_ms: Option<f32>,
     pub editor_ui_ms: f32,
     pub simulation_paused: bool,
+    pub show_grid: bool,
+    pub show_gizmos: bool,
+}
+
+/// Read-only state rendered in the bottom editor status bar.
+pub struct StatusBarInfo<'a> {
+    pub status_message: Option<&'a str>,
+    pub entity_count: usize,
+    pub selected_name: Option<&'a str>,
+    pub selected_id: u32,
+    pub dirty: bool,
+    pub ui_scale: f32,
+    pub ui_scale_auto: bool,
+}
+
+/// Build the bottom editor status bar (`24px` height, `Theme` chrome & border tokens).
+pub fn editor_status_bar(theme: &Theme, info: &StatusBarInfo<'_>) -> ElementBox {
+    let msg = info.status_message.unwrap_or("Ready");
+    let dirty_label = if info.dirty { "Modified *" } else { "Saved" };
+    let sel_label = match info.selected_name {
+        Some(name) => format!("Selected: {name} (#{})", info.selected_id),
+        None => "No Selection".to_string(),
+    };
+    let scale_label = if info.ui_scale_auto {
+        format!("Scale: Auto ({:.0}%)", info.ui_scale * 100.0)
+    } else {
+        format!("Scale: {:.0}%", info.ui_scale * 100.0)
+    };
+
+    row()
+        .width(Length::Percent(100.0))
+        .height(Length::Px(24.0))
+        .padding(Edges::symmetric(10.0, 2.0))
+        .gap(10.0)
+        .align(Align::Center)
+        .bg(theme.chrome)
+        .child(prism_ui::elements::text(
+            theme.text_soft,
+            theme.font_size_small,
+            msg,
+        ))
+        .child(spacer())
+        .child(prism_ui::elements::text(
+            theme.muted,
+            theme.font_size_small,
+            format!("Entities: {}", info.entity_count),
+        ))
+        .child(divider(true))
+        .child(prism_ui::elements::text(
+            theme.muted,
+            theme.font_size_small,
+            sel_label,
+        ))
+        .child(divider(true))
+        .child(prism_ui::elements::text(
+            if info.dirty {
+                theme.accent
+            } else {
+                theme.muted
+            },
+            theme.font_size_small,
+            dirty_label,
+        ))
+        .child(divider(true))
+        .child(prism_ui::elements::text(
+            theme.muted,
+            theme.font_size_small,
+            scale_label,
+        ))
 }
 
 /// Build the top editor toolbar (gizmo selectors, play toggle, undo/redo, live telemetry).
@@ -272,6 +341,14 @@ pub fn editor_toolbar(
             )
             .tooltip("Scale (R)"),
         )
+        .child(
+            toggle_button("toolbar:grid", "Grid", telemetry.show_grid)
+                .tooltip("Toggle viewport grid"),
+        )
+        .child(
+            toggle_button("toolbar:gizmos", "Gizmos", telemetry.show_gizmos)
+                .tooltip("Toggle scene gizmos"),
+        )
         .child(spacer())
         .child(
             toolbar_toggle_icon(
@@ -292,6 +369,19 @@ pub fn editor_toolbar(
                 "Play simulation"
             }),
         )
+        .child(
+            toggle_button(
+                "toolbar:pause_sim",
+                if telemetry.simulation_paused {
+                    "Resume"
+                } else {
+                    "Pause"
+                },
+                telemetry.simulation_paused,
+            )
+            .tooltip("Pause / Resume engine simulation"),
+        )
+        .child(button("toolbar:step_sim", "Step").tooltip("Step engine simulation by 1 frame"))
         .child(
             toolbar_button_icon(
                 icons,
@@ -372,6 +462,14 @@ pub fn toolbar_action_to_command(action: &UiAction) -> Option<EditorCommand> {
                 Some(EditorCommand::Undo)
             } else if *key == "toolbar:redo".into_node_key() {
                 Some(EditorCommand::Redo)
+            } else if *key == "toolbar:pause_sim".into_node_key() {
+                Some(EditorCommand::ToggleProjectPause)
+            } else if *key == "toolbar:step_sim".into_node_key() {
+                Some(EditorCommand::StepProjectFrame)
+            } else if *key == "toolbar:grid".into_node_key() {
+                Some(EditorCommand::ToggleGrid)
+            } else if *key == "toolbar:gizmos".into_node_key() {
+                Some(EditorCommand::ToggleGizmos)
             } else if *key == "toolbar:stats_toggle".into_node_key() {
                 Some(EditorCommand::ToggleToolbarStats)
             } else if *key == "toolbar:open_debug_stats".into_node_key() {

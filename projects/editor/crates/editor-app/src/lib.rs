@@ -32,7 +32,9 @@ use crate::project::hot_reload::ProjectHotReloader;
 use crate::project::project_build::{build_project_binary, SdkLayout};
 use crate::project::toolchain::{ExternalToolsConfig, ToolProbe, ToolSource};
 use crate::state::{EditorDocument, EditorSession};
-use crate::widgets::{editor_toolbar, toolbar_action_to_command, ToolbarTelemetry};
+use crate::widgets::{
+    editor_status_bar, editor_toolbar, toolbar_action_to_command, StatusBarInfo, ToolbarTelemetry,
+};
 
 pub use crate::state::{EditorEntity, GizmoMode};
 
@@ -604,11 +606,12 @@ impl EditorUiState {
         let menu_state = self.menu.clone();
         let menus = self.menus();
         let workspace_top = theme.menu_bar_height + 37.0;
+        let status_bar_height = 25.0;
         let workspace = Rect::new(
             0.0,
             workspace_top,
             viewport_size.x,
-            (viewport_size.y - workspace_top).max(0.0),
+            (viewport_size.y - workspace_top - status_bar_height).max(0.0),
         );
 
         {
@@ -640,6 +643,20 @@ impl EditorUiState {
                         .map(|g| g.frame_or_total_ms()),
                     editor_ui_ms: self.profiler.latest_editor.tick_ms,
                     simulation_paused: self.simulation_paused,
+                    show_grid: self.session.show_grid,
+                    show_gizmos: self.session.show_gizmos,
+                },
+            );
+            let status_bar = editor_status_bar(
+                &theme,
+                &StatusBarInfo {
+                    status_message: self.status_message.as_deref(),
+                    entity_count: self.doc.entities.len(),
+                    selected_name: self.doc.selected_entity_ref().map(|e| e.name.as_str()),
+                    selected_id: self.doc.selected_entity,
+                    dirty: self.doc.dirty,
+                    ui_scale: self.session.ui_scale_override.unwrap_or(1.0),
+                    ui_scale_auto: self.session.ui_scale_override.is_none(),
                 },
             );
             let mut ui = UiContext::new(&mut self.tree);
@@ -661,7 +678,10 @@ impl EditorUiState {
                         .width(Length::Percent(100.0))
                         .grow(1.0)
                         .child(toolbar)
-                        .child(divider(false)),
+                        .child(divider(false))
+                        .child(spacer())
+                        .child(divider(false))
+                        .child(status_bar),
                 );
                 let i18n = &self.i18n;
                 let settings_ctx = ProjectSettingsCtx {
