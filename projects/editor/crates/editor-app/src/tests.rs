@@ -811,3 +811,109 @@ fn hci_text_navigation_status_bar_and_panel_quick_actions() {
     assert_ne!(editor.session.show_grid, before_grid);
     assert_ne!(editor.session.show_gizmos, before_gizmos);
 }
+
+#[test]
+fn viewport_hud_assets_filter_and_global_shortcuts_work() {
+    let mut editor = EditorUiState::default();
+    editor.build_and_step(Vec2::new(1280.0, 720.0), &UiInput::default(), 0.016);
+
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pressed_keys: vec![UiKey::Char('e')],
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert_eq!(editor.session.gizmo_mode, crate::state::GizmoMode::Rotate);
+
+    let before_grid = editor.session.show_grid;
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pressed_keys: vec![UiKey::Char('r'), UiKey::Char('g')],
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert_eq!(editor.session.gizmo_mode, crate::state::GizmoMode::Scale);
+    assert_ne!(editor.session.show_grid, before_grid);
+
+    let search_rect = editor
+        .tree
+        .node(
+            editor
+                .tree
+                .node_by_key("hierarchy:search".into_node_key())
+                .expect("hierarchy search input"),
+        )
+        .unwrap()
+        .computed_rect;
+    let search_center = Vec2::new(
+        search_rect.x + search_rect.w * 0.5,
+        search_rect.y + search_rect.h * 0.5,
+    );
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: search_center,
+            primary_down: true,
+            primary_just_pressed: true,
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert!(editor.tree.is_text_input_focused());
+    editor.build_and_step(
+        Vec2::new(1280.0, 720.0),
+        &UiInput {
+            pointer_pos: search_center,
+            pressed_keys: vec![UiKey::Char('w')],
+            ..Default::default()
+        },
+        0.016,
+    );
+    assert_eq!(editor.session.gizmo_mode, crate::state::GizmoMode::Scale);
+
+    let view_ctx = crate::panels::PanelViewCtx {
+        doc: &editor.doc,
+        session: &editor.session,
+        theme: &editor.theme,
+        i18n: &editor.i18n,
+        icons: &editor.icons,
+        viewport_size: Vec2::new(1280.0, 720.0),
+    };
+    let mut cmds = Vec::new();
+    let mut vp_panel = crate::panels::viewport::ViewportPanel;
+    crate::panels::EditorPanel::handle_action(
+        &mut vp_panel,
+        &UiAction::Clicked("viewport:gizmo_move".into_node_key()),
+        &view_ctx,
+        &mut cmds,
+    );
+    editor.apply_commands(cmds);
+    assert_eq!(
+        editor.session.gizmo_mode,
+        crate::state::GizmoMode::Translate
+    );
+
+    editor.apply_commands(vec![EditorCommand::SetAssetSearchQuery("shader".into())]);
+    let view_ctx = crate::panels::PanelViewCtx {
+        doc: &editor.doc,
+        session: &editor.session,
+        theme: &editor.theme,
+        i18n: &editor.i18n,
+        icons: &editor.icons,
+        viewport_size: Vec2::new(1280.0, 720.0),
+    };
+    let mut cmds = Vec::new();
+    let mut assets_panel = crate::panels::assets::AssetsPanel;
+    crate::panels::EditorPanel::handle_action(
+        &mut assets_panel,
+        &UiAction::Clicked("assets:clear_search".into_node_key()),
+        &view_ctx,
+        &mut cmds,
+    );
+    editor.apply_commands(cmds);
+    assert!(editor.session.asset_search_query.is_empty());
+}

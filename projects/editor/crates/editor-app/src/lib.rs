@@ -765,6 +765,25 @@ impl EditorUiState {
             }
         }
         let mut cmds = menu_actions_to_commands(menu_actions);
+        if self.menu.open().is_none()
+            && !self.tree.is_text_input_focused()
+            && !input.ctrl_held
+            && !input.alt_held
+        {
+            for key in &input.pressed_keys {
+                match key {
+                    UiKey::Char('w') => {
+                        cmds.push(EditorCommand::SetGizmoMode(GizmoMode::Translate))
+                    }
+                    UiKey::Char('e') => cmds.push(EditorCommand::SetGizmoMode(GizmoMode::Rotate)),
+                    UiKey::Char('r') => cmds.push(EditorCommand::SetGizmoMode(GizmoMode::Scale)),
+                    UiKey::Char('g') => cmds.push(EditorCommand::ToggleGrid),
+                    UiKey::Delete => cmds.push(EditorCommand::DeleteSelected),
+                    UiKey::Escape if self.about_open => cmds.push(EditorCommand::CloseAbout),
+                    _ => {}
+                }
+            }
+        }
         {
             let view_ctx = PanelViewCtx {
                 doc: &self.doc,
