@@ -2,31 +2,52 @@
 
 use glam::Vec2;
 use prism_engine::ecs::World;
-use prism_engine::ui::{ScreenSize, UiInputState};
+use prism_engine::ui::{ScreenSize, UiDpiScale, UiInputState};
 use prism_ui::prelude::*;
 use prism_ui_draw::{UiQuad, UiTextInput};
 
-/// Read live screen dimensions from `World`.
-pub fn screen_size(world: &World) -> Vec2 {
+/// Resolve the active editor UI scale factor (`override_scale` or engine [`UiDpiScale`]).
+pub fn resolve_ui_scale(world: &World, override_scale: Option<f32>) -> f32 {
+    if let Some(s) = override_scale {
+        if s.is_finite() && s > 0.0 {
+            return s.clamp(0.5, 4.0);
+        }
+    }
     world
-        .get_resource::<ScreenSize>()
-        .map(|s| Vec2::new(s.width, s.height))
-        .unwrap_or(Vec2::new(1280.0, 720.0))
+        .get_resource::<UiDpiScale>()
+        .map_or(1.0, |d| d.effective())
 }
 
-/// Sample the engine per-frame `UiInputState` into a `prism_ui::UiInput` snapshot.
-///
-/// `UiInputState` is the engine published pointer state: it already carries the
-/// `UiScreenMapping` conversion into layout space plus wheel and modifier state.
-/// `InputManager` is NOT a `World` resource — it lives on `App` and is only folded
-/// into `InputSnapshot` for gameplay — so reading it here returned `default()` every
-/// frame: a cursor parked at (0,0) with no buttons, i.e. no editor interaction at all.
-pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
+/// Read logical screen dimensions (`physical_px / ui_scale`) from `World`.
+pub fn screen_size_scaled(world: &World, ui_scale: f32) -> Vec2 {
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale
+    } else {
+        1.0
+    };
+    world
+        .get_resource::<ScreenSize>()
+        .map(|sz| Vec2::new(sz.width / s, sz.height / s))
+        .unwrap_or(Vec2::new(1280.0 / s, 720.0 / s))
+}
+
+/// Read live logical screen dimensions from `World` using [`UiDpiScale`].
+pub fn screen_size(world: &World) -> Vec2 {
+    screen_size_scaled(world, resolve_ui_scale(world, None))
+}
+
+/// Sample the engine per-frame `UiInputState` into a logical-space `prism_ui::UiInput`.
+pub fn read_engine_input_scaled(world: &World, time_seconds: f64, ui_scale: f32) -> UiInput {
     let Some(input) = world.get_resource::<UiInputState>() else {
         return UiInput {
             time_seconds,
             ..Default::default()
         };
+    };
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale
+    } else {
+        1.0
     };
     let [mx, my] = input.cursor_pos;
     let pressed_keys: Vec<UiKey> = input
@@ -37,7 +58,7 @@ pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
     let escape_pressed = pressed_keys.contains(&UiKey::Escape);
     let backspace_pressed = pressed_keys.contains(&UiKey::Backspace);
     UiInput {
-        pointer_pos: Vec2::new(mx, my),
+        pointer_pos: Vec2::new(mx / s, my / s),
         primary_down: input.left_held,
         primary_just_pressed: input.left_clicked,
         primary_just_released: input.left_released,
@@ -52,6 +73,11 @@ pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
         pressed_keys,
         time_seconds,
     }
+}
+
+/// Sample `UiInputState` into logical `prism_ui::UiInput` using [`UiDpiScale`].
+pub fn read_engine_input(world: &World, time_seconds: f64) -> UiInput {
+    read_engine_input_scaled(world, time_seconds, resolve_ui_scale(world, None))
 }
 
 fn map_key_code(key: prism_engine::input::KeyCode) -> Option<UiKey> {
@@ -88,7 +114,8 @@ fn map_key_code(key: prism_engine::input::KeyCode) -> Option<UiKey> {
 /// A border is its own quad under the fill: the packet has no border field, and
 /// the engine merge sorts by push order, so the fill lands on top unchanged.
 /// `PushClip` / `PopClip` / `Line` stay untranslated until a consumer needs them.
-fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
+fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand, scale: f32) {
+    let scale_rect = |r: &Rect| [r.x * scale, r.y * scale, r.w * scale, r.h * scale];
     match cmd {
         UiDrawCommand::Quad {
             rect,
@@ -101,35 +128,36 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
         } => {
             let backdrop_sigma = material
                 .as_ref()
-                .map_or(0.0, |material| material.backdrop_sigma);
+                .map_or(0.0, |material| material.backdrop_sigma * scale);
             let texture = texture.map(|t| t.0);
             if *border_width > 0.0 && border_color.a > 0.0 {
-                let inset = *border_width;
+                let inset = *border_width * scale;
+                let outer = scale_rect(rect);
                 let inner = [
-                    rect.x + inset,
-                    rect.y + inset,
-                    (rect.w - inset * 2.0).max(0.0),
-                    (rect.h - inset * 2.0).max(0.0),
+                    outer[0] + inset,
+                    outer[1] + inset,
+                    (outer[2] - inset * 2.0).max(0.0),
+                    (outer[3] - inset * 2.0).max(0.0),
                 ];
                 out.push_quad(UiQuad {
-                    rect: rect.to_array(),
+                    rect: outer,
                     color: border_color.to_array(),
-                    border_radius: *radius,
+                    border_radius: *radius * scale,
                     texture: None,
                     backdrop_sigma,
                 });
                 out.push_quad(UiQuad {
                     rect: inner,
                     color: color.to_array(),
-                    border_radius: (*radius - inset).max(0.0),
+                    border_radius: (*radius * scale - inset).max(0.0),
                     texture,
                     backdrop_sigma,
                 });
             } else {
                 out.push_quad(UiQuad {
-                    rect: rect.to_array(),
+                    rect: scale_rect(rect),
                     color: color.to_array(),
-                    border_radius: *radius,
+                    border_radius: *radius * scale,
                     texture,
                     backdrop_sigma,
                 });
@@ -148,9 +176,9 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
             shadow_color,
         } => {
             out.push_text(UiTextInput {
-                rect: rect.to_array(),
+                rect: scale_rect(rect),
                 content: content.clone(),
-                font_size: *font_size,
+                font_size: *font_size * scale,
                 color: color.to_array(),
                 alignment: match align {
                     TextAlign::Left => prism_ui_draw::UiTextAlign::Left,
@@ -159,9 +187,9 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
                 },
                 font: None,
                 wrap: *wrap,
-                outline_width: *outline_width,
+                outline_width: *outline_width * scale,
                 outline_color: outline_color.to_array(),
-                shadow_offset: shadow_offset.to_array(),
+                shadow_offset: [shadow_offset.x * scale, shadow_offset.y * scale],
                 shadow_color: shadow_color.to_array(),
             });
         }
@@ -173,9 +201,14 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
             ..
         } => {
             out.push_quad(UiQuad {
-                rect: [rect.x + offset.x, rect.y + offset.y, rect.w, rect.h],
+                rect: [
+                    (rect.x + offset.x) * scale,
+                    (rect.y + offset.y) * scale,
+                    rect.w * scale,
+                    rect.h * scale,
+                ],
                 color: color.to_array(),
-                border_radius: *radius,
+                border_radius: *radius * scale,
                 texture: None,
                 backdrop_sigma: 0.0,
             });
@@ -184,14 +217,24 @@ fn push_command(out: &mut prism_ui_draw::UiOverlayInput, cmd: &UiDrawCommand) {
     }
 }
 
+/// Flatten the widget draw list into physical-pixel overlay commands scaled by `ui_scale`.
+pub fn to_ui_overlay_scaled(src: &UiDrawList, ui_scale: f32) -> prism_ui_draw::UiOverlayInput {
+    let s = if ui_scale.is_finite() && ui_scale > 0.0 {
+        ui_scale
+    } else {
+        1.0
+    };
+    let mut out = prism_ui_draw::UiOverlayInput::default();
+    for cmd in &src.commands {
+        push_command(&mut out, cmd, s);
+    }
+    out
+}
+
 /// Flatten the widget draw list into the packet the engine merges and the
 /// renderer rasterizes.
 pub fn to_ui_overlay(src: &UiDrawList) -> prism_ui_draw::UiOverlayInput {
-    let mut out = prism_ui_draw::UiOverlayInput::default();
-    for cmd in &src.commands {
-        push_command(&mut out, cmd);
-    }
-    out
+    to_ui_overlay_scaled(src, 1.0)
 }
 
 /// The layer every editor chrome command lands on: the engine merges
@@ -211,7 +254,12 @@ const EDITOR_LAYER: i32 = prism_engine::ui::EXTERNAL_LAYER;
 /// `order` within `EDITOR_LAYER`, so replaying `packet.order` reproduces the
 /// widget tree's exact quad/text sequence — a scrim still covers earlier text.
 pub fn submit_draw_list(world: &mut World, src: &UiDrawList) {
-    let packet = to_ui_overlay(src);
+    submit_draw_list_scaled(world, src, resolve_ui_scale(world, None));
+}
+
+/// Hand the editor draw packet to the engine scaled by `ui_scale` into physical pixels.
+pub fn submit_draw_list_scaled(world: &mut World, src: &UiDrawList, ui_scale: f32) {
+    let packet = to_ui_overlay_scaled(src, ui_scale);
     let mut engine_list = world
         .remove_resource::<prism_engine::ui::UiDrawList>()
         .unwrap_or_default();

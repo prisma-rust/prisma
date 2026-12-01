@@ -251,6 +251,9 @@ impl EditorUiState {
                 EditorCommand::ToggleToolbarStats => {
                     self.session.show_toolbar_stats = !self.session.show_toolbar_stats;
                 }
+                EditorCommand::SetUiScale(scale) => {
+                    self.session.ui_scale_override = scale;
+                }
                 EditorCommand::OpenAbout => {
                     let rect = about_default_rect(&self.theme, self.last_viewport);
                     self.window_layout
@@ -838,8 +841,9 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
     let mut state = world.remove_resource::<EditorUiState>().unwrap_or_default();
     sync_uploaded_icons(world, &mut state);
     state.session.elapsed_time += dt as f64;
-    let screen = bridge::screen_size(world);
-    let input = bridge::read_engine_input(world, state.session.elapsed_time);
+    let ui_scale = bridge::resolve_ui_scale(world, state.session.ui_scale_override);
+    let screen = bridge::screen_size_scaled(world, ui_scale);
+    let input = bridge::read_engine_input_scaled(world, state.session.elapsed_time, ui_scale);
     let sig = frame_input_signature(screen, &input, &state);
     let can_skip = state.last_frame_sig == Some(sig)
         && !state.has_active_animations
@@ -849,7 +853,7 @@ fn editor_system(world: &mut prism_engine::ecs::World, dt: f32) {
         state.last_frame_sig = Some(sig);
     }
     let submit_start = std::time::Instant::now();
-    bridge::submit_draw_list(world, &state.draw_list);
+    bridge::submit_draw_list_scaled(world, &state.draw_list, ui_scale);
     let bridge_submit_ms = submit_start.elapsed().as_secs_f32() * 1000.0;
     bridge::submit_cursor(world, state.desired_cursor);
     world.insert_resource(prism_engine::ui::HostUiActive(

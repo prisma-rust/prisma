@@ -1495,8 +1495,15 @@ impl App {
                     self.render_settings.internal_resolution,
                     self.render_settings.internal_scale_mode,
                 );
+                let os_scale = self
+                    .platform
+                    .as_ref()
+                    .map_or(1.0, |p| p.window().scale_factor());
+                let dpi_scale =
+                    prism_engine::ui::adaptive_dpi_scale(os_scale, surface_w, surface_h);
                 let world = engine.world_mut();
                 world.insert_resource(prism_engine::ui::ScreenSize::new(surface_w, surface_h));
+                world.insert_resource(prism_engine::ui::UiDpiScale(dpi_scale));
                 world.insert_resource(mapping);
             }
 

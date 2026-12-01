@@ -453,3 +453,45 @@ fn every_enabled_menu_entry_is_wired() {
         );
     }
 }
+
+#[test]
+fn dpi_scale_scales_screen_input_and_emitted_draw_commands() {
+    let mut world = prism_engine::ecs::World::new();
+    world.insert_resource(prism_engine::ui::ScreenSize::new(2560, 1600));
+    world.insert_resource(prism_engine::ui::UiDpiScale(2.0));
+    world.insert_resource(prism_engine::ui::UiInputState {
+        cursor_pos: [200.0, 100.0],
+        ..Default::default()
+    });
+
+    assert_eq!(bridge::screen_size(&world), Vec2::new(1280.0, 800.0));
+    let input = bridge::read_engine_input(&world, 0.0);
+    assert_eq!(input.pointer_pos, Vec2::new(100.0, 50.0));
+
+    let mut editor = EditorUiState::default();
+    let logical_screen = bridge::screen_size(&world);
+    editor.build_and_step(logical_screen, &input, 0.016);
+    bridge::submit_draw_list(&mut world, &editor.draw_list);
+
+    let list = world
+        .get_resource::<prism_engine::ui::UiDrawList>()
+        .expect("draw list submitted");
+    let has_scaled_text = list.items.iter().any(|item| match item {
+        prism_engine::ui::UiDrawItem::Text(t) => t.font_size > 20.0,
+        _ => false,
+    });
+    assert!(has_scaled_text, "text font_size should be scaled by 2.0");
+
+    editor.apply_menu_actions(vec![MenuAction::Command("view.scale.1.5".into())]);
+    assert_eq!(editor.session.ui_scale_override, Some(1.5));
+    assert_eq!(
+        bridge::resolve_ui_scale(&world, editor.session.ui_scale_override),
+        1.5
+    );
+    editor.apply_menu_actions(vec![MenuAction::Command("view.scale.auto".into())]);
+    assert_eq!(editor.session.ui_scale_override, None);
+    assert_eq!(
+        bridge::resolve_ui_scale(&world, editor.session.ui_scale_override),
+        2.0
+    );
+}

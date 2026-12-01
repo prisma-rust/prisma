@@ -544,3 +544,11 @@ fn ui_screen_mapping_is_identity_without_an_internal_resolution() {
         assert_eq!(broken.window_to_layout([5.0, 6.0]), [5.0, 6.0]);
     }
 }
+
+#[test]
+fn adaptive_dpi_scale_respects_os_scale_and_falls_back_on_high_res() {
+    assert_eq!(super::adaptive_dpi_scale(2.5, 2560, 1440), 2.5);
+    assert_eq!(super::adaptive_dpi_scale(1.0, 1920, 1080), 1.0);
+    assert_eq!(super::adaptive_dpi_scale(1.0, 2560, 1440), 1.5);
+    assert_eq!(super::adaptive_dpi_scale(1.0, 3840, 2160), 2.0);
+}

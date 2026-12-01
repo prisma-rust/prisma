@@ -185,6 +185,7 @@ pub struct EditorSession {
     pub show_grid: bool,
     pub show_gizmos: bool,
     pub show_toolbar_stats: bool,
+    pub ui_scale_override: Option<f32>,
 }
 
 impl Default for EditorSession {
@@ -197,6 +198,7 @@ impl Default for EditorSession {
             show_grid: false,
             show_gizmos: true,
             show_toolbar_stats: true,
+            ui_scale_override: None,
         }
     }
 }

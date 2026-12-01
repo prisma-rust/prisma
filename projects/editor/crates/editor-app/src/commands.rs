@@ -200,6 +200,7 @@ pub enum EditorCommand {
     ToggleWindow(WindowId),
     OpenWindow(WindowId),
     ToggleToolbarStats,
+    SetUiScale(Option<f32>),
     OpenAbout,
     CloseAbout,
     ResetLayout,

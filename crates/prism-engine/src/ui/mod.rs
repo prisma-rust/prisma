@@ -39,7 +39,10 @@ mod render;
 
 pub use components::*;
 pub use input::{ui_input_system, UiFocus, UiInputState, UiPressState};
-pub use layout::{assign_draw_order, ui_layout_system, ScreenSize, UiScreenMapping};
+pub use layout::{
+    adaptive_dpi_scale, assign_draw_order, ui_layout_system, ScreenSize, UiDpiScale,
+    UiScreenMapping,
+};
 pub use no_scene::{push_no_scene_screen, push_no_scene_screen_into};
 pub use panel_base::PanelBase;
 pub use particles::{Particle2D, ParticleSystem2D, SpawnKind};

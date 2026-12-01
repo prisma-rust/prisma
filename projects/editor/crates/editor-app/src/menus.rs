@@ -244,6 +244,27 @@ pub fn build_menus(
                     })
                     .collect(),
             ))
+            .item(MenuEntry::submenu(
+                "UI Scale",
+                [
+                    ("Auto (DPI)", "view.scale.auto", None),
+                    ("100%", "view.scale.1.0", Some(1.0)),
+                    ("125%", "view.scale.1.25", Some(1.25)),
+                    ("150%", "view.scale.1.5", Some(1.5)),
+                    ("200%", "view.scale.2.0", Some(2.0)),
+                    ("250%", "view.scale.2.5", Some(2.5)),
+                ]
+                .into_iter()
+                .map(|(label, cmd, val)| {
+                    let active = match (ctx.session.ui_scale_override, val) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                        _ => false,
+                    };
+                    MenuEntry::checkbox(label, cmd, active)
+                })
+                .collect(),
+            ))
             .item(MenuEntry::separator())
             .item(MenuEntry::item_with_shortcut(
                 ctx.i18n.t("menu.reset_layout"),
@@ -318,6 +339,12 @@ pub fn menu_actions_to_commands(actions: Vec<MenuAction>) -> Vec<EditorCommand> 
                 "view.grid" => cmds.push(EditorCommand::ToggleGrid),
                 "view.gizmos" => cmds.push(EditorCommand::ToggleGizmos),
                 "view.stats_bar" => cmds.push(EditorCommand::ToggleToolbarStats),
+                "view.scale.auto" => cmds.push(EditorCommand::SetUiScale(None)),
+                cmd_str if cmd_str.starts_with("view.scale.") => {
+                    if let Ok(val) = cmd_str["view.scale.".len()..].parse::<f32>() {
+                        cmds.push(EditorCommand::SetUiScale(Some(val)));
+                    }
+                }
                 cmd_str if cmd_str.starts_with("view.theme.") => {
                     let id = &cmd_str["view.theme.".len()..];
                     if let Some(preset) = ThemePreset::ALL.iter().find(|p| p.id() == id) {

@@ -35,6 +35,45 @@ impl ScreenSize {
     }
 }
 
+/// Effective DPI scale factor for host/editor UI (`physical_px / logical_px`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiDpiScale(pub f32);
+
+impl Default for UiDpiScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+impl UiDpiScale {
+    /// Return a sanitized scale factor clamped to `[0.5, 4.0]`.
+    pub fn effective(self) -> f32 {
+        if self.0.is_finite() && self.0 > 0.0 {
+            self.0.clamp(0.5, 4.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Compute an adaptive UI DPI scale from OS `scale_factor` and surface dimensions.
+///
+/// Honors OS HiDPI scaling when reported (`> 1.05`), and falls back to resolution-based
+/// scaling on high-resolution displays (`>= 2560x1440` or `>= 3200x1800`) when the
+/// platform reports `1.0`.
+pub fn adaptive_dpi_scale(os_scale_factor: f64, width: u32, height: u32) -> f32 {
+    if os_scale_factor.is_finite() && os_scale_factor > 1.05 {
+        return (os_scale_factor as f32).clamp(1.0, 4.0);
+    }
+    if width >= 3200 || height >= 1800 {
+        2.0
+    } else if width >= 2560 || height >= 1440 {
+        1.5
+    } else {
+        1.0
+    }
+}
+
 /// Mapping between window pixels ↔ UI layout space (#988).
 ///
 /// UI is now drawn together with scene into PostPass target rect (`internal_resolution` + integer scale
